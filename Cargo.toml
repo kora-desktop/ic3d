@@ -32,7 +32,7 @@ features = ["wgpu", "x11", "wayland", "tokio"]
 
 [dependencies.wgpu]
 git = "https://github.com/playtron-os/wgpu.git"
-rev = "edb663b828e280780ad97179c07ade9b175a542a"
+rev = "05bb38c0b2fd1fc8b969d1b48497916cc12c60a9"
 default-features = false
 features = ["std", "wgsl"]
 
