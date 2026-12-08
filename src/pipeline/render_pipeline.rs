@@ -114,7 +114,12 @@ impl RenderPipeline3D {
             mapped_at_creation: true,
         });
         // Zero all bytes so uninitialized light slots are safe to read
-        light_buffer.slice(..).get_mapped_range_mut().fill(0);
+        light_buffer
+            .slice(..)
+            .get_mapped_range_mut()
+            .expect("a buffer mapped at creation is writable")
+            .slice(..)
+            .fill(0);
         light_buffer.unmap();
 
         let instance_buffer = DynBuffer::new(
@@ -195,11 +200,11 @@ impl RenderPipeline3D {
         );
 
         // Pipeline layout: group 0 (scene) + optional group 1 (custom)
-        let bind_group_layouts: Vec<&wgpu::BindGroupLayout> =
+        let bind_group_layouts: Vec<Option<&wgpu::BindGroupLayout>> =
             if let Some(custom) = config.custom_bind_group_layout {
-                vec![&main_bind_group_layout, custom]
+                vec![Some(&main_bind_group_layout), Some(custom)]
             } else {
-                vec![&main_bind_group_layout]
+                vec![Some(&main_bind_group_layout)]
             };
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -219,7 +224,7 @@ impl RenderPipeline3D {
             vertex: wgpu::VertexState {
                 module: &main_shader,
                 entry_point: Some("vs_main"),
-                buffers: &[Vertex::layout(), InstanceData::layout()],
+                buffers: &[Some(Vertex::layout()), Some(InstanceData::layout())],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             primitive: wgpu::PrimitiveState {
@@ -230,8 +235,8 @@ impl RenderPipeline3D {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::Less,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
@@ -278,7 +283,7 @@ impl RenderPipeline3D {
         let overlay_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("ic3d overlay pipeline layout"),
-                bind_group_layouts: &[&main_bind_group_layout],
+                bind_group_layouts: &[Some(&main_bind_group_layout)],
                 immediate_size: 0,
             });
 
@@ -288,7 +293,7 @@ impl RenderPipeline3D {
             vertex: wgpu::VertexState {
                 module: &overlay_shader,
                 entry_point: Some("vs_main"),
-                buffers: &[Vertex::layout(), InstanceData::layout()],
+                buffers: &[Some(Vertex::layout()), Some(InstanceData::layout())],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             primitive: wgpu::PrimitiveState {
@@ -299,8 +304,8 @@ impl RenderPipeline3D {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: false,
-                depth_compare: wgpu::CompareFunction::Always,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
@@ -497,6 +502,7 @@ impl RenderPipeline3D {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 self.pp_views[i] = Some(tex.create_view(&wgpu::TextureViewDescriptor::default()));
             }
@@ -755,6 +761,7 @@ impl RenderPipeline3D {
             format: self.output_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let resolve_view = resolve_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
@@ -840,7 +847,7 @@ impl RenderPipeline3D {
         // Submit and wait for shader compilation
         let idx = queue.submit(std::iter::once(encoder.finish()));
         let _ = device.poll(wgpu::PollType::Wait {
-            submission_index: Some(idx),
+            submission_index: idx,
             timeout: Some(std::time::Duration::from_secs(5)),
         });
     }
@@ -869,6 +876,7 @@ fn create_msaa_textures(
         format: color_format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
 
     let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -880,6 +888,7 @@ fn create_msaa_textures(
         format: wgpu::TextureFormat::Depth32Float,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
 
     let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
