@@ -4,8 +4,8 @@
 # git dependencies. playtron-os/iced publishes them; see its kora/README.md.
 set -eu
 
-ICED_VERSION=0.15
-WGPU_VERSION=28
+ICED_VERSION=0.16
+WGPU_VERSION=31
 out=.cache/crates-io
 
 rm -rf "$out"
