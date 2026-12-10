@@ -17,6 +17,7 @@
 use ic3d::glam::Vec3;
 use ic3d::widget::{scene_3d, MeshDrawGroup, Scene3DProgram, Scene3DSetup};
 use ic3d::{DirectionalLight, Mesh, PerspectiveCamera, Scene, Transform};
+use iced::wgpu;
 use iced::widget::container;
 use iced::window;
 use iced::{Color, Element, Length, Subscription, Theme};

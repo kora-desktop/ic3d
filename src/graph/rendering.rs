@@ -13,6 +13,7 @@ use crate::scene::object::SceneObjectId;
 use crate::scene::transform::Transform;
 use crate::widget::{MeshDrawGroup, Scene3DProgram, Scene3DSetup};
 use glam::Mat4;
+use iced::wgpu;
 use iced::Rectangle;
 
 impl SceneGraph {

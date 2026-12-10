@@ -8,6 +8,7 @@ use crate::pipeline::shadow::{DrawCall, ShadowPass};
 use crate::pipeline::utils::compose_overlay_shader;
 use crate::scene::builder::SceneData;
 use bytemuck::Zeroable;
+use iced::wgpu;
 use wgpu::util::DeviceExt;
 
 /// Pipeline configuration: shadow map size, MSAA, and custom bind group.

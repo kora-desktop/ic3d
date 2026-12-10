@@ -88,7 +88,7 @@ tasks:
       - cargo tarpaulin --features vulkan --skip-clean --config tarpaulin.toml --out html --output-dir coverage
 
   crates-io:prepare:
-    desc: Stage the crates.io build (iced-kora and wgpu-kora) in .cache/crates-io
+    desc: Stage the crates.io build (iced-kora) in .cache/crates-io
     cmds:
       - sh scripts/crates-io.sh
 

@@ -1,5 +1,7 @@
 //! Helper for `@group(1) @binding(0)` custom uniform buffers.
 
+use iced::wgpu;
+
 /// GPU buffer + bind group for consumer-defined uniforms at `@group(1) @binding(0)`.
 ///
 /// Encapsulates the bind group layout, buffer, and bind group creation that

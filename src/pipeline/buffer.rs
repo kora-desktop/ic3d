@@ -12,6 +12,8 @@
 //!
 //! By reusing pooled buffers, both are eliminated once the pool is warm.
 
+use iced::wgpu;
+
 /// Frames to wait before a retired buffer can be reused (triple-buffering depth).
 const DEFAULT_POOL_LATENCY: u64 = 3;
 

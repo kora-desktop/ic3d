@@ -20,6 +20,7 @@ use ic3d::glam::{Quat, Vec3};
 use ic3d::widget::{scene_3d, MeshDrawGroup, Scene3DProgram, Scene3DSetup};
 use ic3d::{DirectionalLight, Mesh, PerspectiveCamera, PointLight, Scene, SpotLight, Transform};
 use iced::keyboard;
+use iced::wgpu;
 use iced::widget::{column, container, text};
 use iced::window;
 use iced::{Element, Length, Subscription, Theme};

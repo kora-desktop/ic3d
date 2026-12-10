@@ -11,6 +11,7 @@ pub mod svg;
 mod torus;
 
 use crate::pipeline::gpu_types::Vertex;
+use iced::wgpu;
 
 /// A CPU-side mesh: a named list of vertices (triangle list topology).
 #[derive(Debug, Clone)]

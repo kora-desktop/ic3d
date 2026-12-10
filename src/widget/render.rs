@@ -9,6 +9,7 @@ use crate::pipeline::render_pipeline::{PipelineConfig, RenderPipeline3D};
 use crate::pipeline::shaders::BLINN_PHONG_WGSL;
 use crate::pipeline::utils::compose_shader;
 use crate::scene::builder::SceneData;
+use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
 use iced::Rectangle;
 use std::fmt;

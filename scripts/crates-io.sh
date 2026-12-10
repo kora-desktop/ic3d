@@ -1,11 +1,10 @@
 #!/bin/sh
-# Stage a copy of the crate in .cache/crates-io that depends on our iced and wgpu
-# forks as published on crates.io (iced-kora, wgpu-kora), since crates.io rejects
-# git dependencies. playtron-os/iced publishes them; see its kora/README.md.
+# Stage a copy of the crate in .cache/crates-io that depends on our iced fork as
+# published on crates.io (iced-kora), since crates.io rejects git dependencies.
+# wgpu comes from iced. playtron-os/iced publishes it; see its kora/README.md.
 set -eu
 
 ICED_VERSION=0.16
-WGPU_VERSION=31
 out=.cache/crates-io
 
 rm -rf "$out"
@@ -16,7 +15,6 @@ cd "$out"
 
 sed -i \
     -e "s|^git = \"https://github.com/playtron-os/iced.git\"\$|package = \"iced-kora\"\nversion = \"$ICED_VERSION\"|" \
-    -e "s|^git = \"https://github.com/playtron-os/wgpu.git\"\$|package = \"wgpu-kora\"\nversion = \"$WGPU_VERSION\"|" \
     -e '/^rev = "/d' \
     Cargo.toml
 rm -f Cargo.lock
