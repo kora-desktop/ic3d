@@ -34,8 +34,6 @@
 //! }
 //! ```
 
-use iced::wgpu;
-
 /// Debug Blinn-Phong fragment shader source (WGSL).
 pub const FRAGMENT_WGSL: &str = include_str!("../../shaders/debug_blinn_phong.wgsl");
 
