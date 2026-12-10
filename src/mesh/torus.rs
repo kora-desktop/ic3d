@@ -113,10 +113,7 @@ impl Mesh {
             }
         }
 
-        Self {
-            vertices: verts,
-            label: "ic3d torus arc".into(),
-        }
+        Self::custom(verts, "ic3d torus arc")
     }
 
     /// Flat disc (filled circle) in the XZ plane at y=0.
@@ -159,10 +156,7 @@ impl Mesh {
             });
         }
 
-        Self {
-            vertices: verts,
-            label: "ic3d disc arc".into(),
-        }
+        Self::custom(verts, "ic3d disc arc")
     }
 }
 

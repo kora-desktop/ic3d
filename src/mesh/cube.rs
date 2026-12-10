@@ -83,10 +83,7 @@ impl Mesh {
             });
         }
 
-        Self {
-            vertices: verts,
-            label: "ic3d cube".into(),
-        }
+        Self::custom(verts, "ic3d cube")
     }
 }
 

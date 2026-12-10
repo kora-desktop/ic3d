@@ -1,8 +1,10 @@
 //! Camera types: orthographic and perspective.
 
+mod orbit;
 mod orthographic;
 mod perspective;
 
+pub use orbit::{OrbitCamera, ViewDirection};
 pub use orthographic::OrthographicCamera;
 pub use perspective::PerspectiveCamera;
 

@@ -25,7 +25,7 @@ fn meshes_changed(cached: &[MeshBuffer], draws: &[MeshDrawGroup]) -> bool {
     cached
         .iter()
         .zip(draws)
-        .any(|(buf, group)| buf.vertex_count() != group.mesh.vertex_count())
+        .any(|(buf, group)| buf.fingerprint() != group.mesh.fingerprint())
 }
 
 use parking_lot::Mutex;

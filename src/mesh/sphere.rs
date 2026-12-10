@@ -98,10 +98,7 @@ impl Mesh {
             }
         }
 
-        Self {
-            vertices: verts,
-            label: "ic3d sphere".into(),
-        }
+        Self::custom(verts, "ic3d sphere")
     }
 }
 

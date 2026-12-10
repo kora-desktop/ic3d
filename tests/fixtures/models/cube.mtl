@@ -1,0 +1,6 @@
+newmtl grey
+Kd 0.5 0.5 0.5
+Ns 10
+newmtl red
+Kd 1 0 0
+Ns 500

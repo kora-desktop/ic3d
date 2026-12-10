@@ -24,6 +24,11 @@ bytemuck = { version = "1.14", features = ["derive"] }
 earcutr = "0.4"
 parking_lot = "0.12"
 tracing = "0.1"
+# 3D model files (`model`): glTF and GLB, OBJ, STL and PLY.
+gltf = { version = "1.4", default-features = false, features = ["import", "utils", "names"], optional = true }
+tobj = { version = "4.0", default-features = false, optional = true }
+stl_io = { version = "0.11", optional = true }
+ply-rs-bw = { version = "4.0", optional = true }
 
 [dependencies.iced]
 git = "https://github.com/playtron-os/iced.git"
@@ -33,6 +38,8 @@ features = ["wgpu", "x11", "wayland", "tokio"]
 [features]
 default = []
 debug = []
+# Loading 3D model files into meshes, and drawing them on the CPU for thumbnails.
+model = ["dep:gltf", "dep:tobj", "dep:stl_io", "dep:ply-rs-bw"]
 # wgpu comes from iced (`ic3d::wgpu`), which already builds every native backend.
 vulkan = []
 
