@@ -18,6 +18,7 @@ use ic3d::math::ray::Ray;
 use ic3d::math::{ease_out_elastic, hash_f32, hash_f32_range, hex_grid, smoothstep};
 use ic3d::widget::{scene_3d, MeshDrawGroup, Scene3DProgram, Scene3DSetup};
 use ic3d::{Camera, DirectionalLight, Mesh, PerspectiveCamera, Scene, SpotLight, Transform};
+use iced::wgpu;
 use iced::widget::container;
 use iced::window;
 use iced::{mouse, Element, Length, Subscription, Theme};

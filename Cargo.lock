@@ -868,7 +868,6 @@ dependencies = [
  "pollster",
  "tracing",
  "tracing-subscriber",
- "wgpu",
 ]
 
 [[package]]

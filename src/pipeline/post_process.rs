@@ -5,6 +5,8 @@
 //! They execute in order after the main render, ping-ponging between
 //! intermediate textures.
 
+use iced::wgpu;
+
 /// A screen-space post-processing pass (source texture → target texture).
 ///
 /// [`prepare`](Self::prepare) is called during

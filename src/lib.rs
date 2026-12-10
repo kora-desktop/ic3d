@@ -88,7 +88,7 @@ pub fn frames() -> iced::Subscription<()> {
 pub use glam;
 
 /// Re-exported for consumer convenience — matches the wgpu version used internally.
-pub use wgpu;
+pub use iced::wgpu;
 
 /// Re-exported for consumer convenience — matches the iced version used internally.
 pub use iced;

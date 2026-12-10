@@ -1,6 +1,7 @@
 //! GPU data types: vertex, instance, and uniform structs (`#[repr(C)]` + `Pod`).
 
 use bytemuck::{Pod, Zeroable};
+use iced::wgpu;
 
 // ──────────────────── Vertex ────────────────────
 

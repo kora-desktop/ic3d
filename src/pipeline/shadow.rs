@@ -1,6 +1,7 @@
 //! Shadow map pass — depth-only render from the light's perspective.
 
 use crate::pipeline::gpu_types::{InstanceData, Vertex};
+use iced::wgpu;
 
 /// Shadow map resolution and GPU resources.
 pub struct ShadowPass {

@@ -12,6 +12,7 @@ use crate::pipeline::render_pipeline::PipelineConfig;
 use crate::pipeline::shaders::BLINN_PHONG_WGSL;
 use crate::scene::builder::SceneData;
 use crate::scene::object::SceneObjectId;
+use iced::wgpu;
 use iced::Rectangle;
 use std::fmt;
 
