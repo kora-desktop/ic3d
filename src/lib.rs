@@ -14,13 +14,17 @@ pub mod graph;
 mod light;
 pub mod math;
 mod mesh;
+#[cfg(feature = "model")]
+pub mod model;
 mod overlay;
 mod pipeline;
 mod scene;
 pub mod widget;
 
 // ── Re-exports: camera ──
-pub use camera::{Camera, CameraInfo, OrthographicCamera, PerspectiveCamera};
+pub use camera::{
+    Camera, CameraInfo, OrbitCamera, OrthographicCamera, PerspectiveCamera, ViewDirection,
+};
 
 // ── Re-exports: light ──
 pub use light::{DirectionalLight, Light, PointLight, SpotLight};

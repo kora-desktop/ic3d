@@ -327,3 +327,32 @@ fn all_meshes_have_correct_winding() {
         }
     }
 }
+
+#[test]
+fn clone_shares_vertices_and_fingerprint() {
+    let mesh = Mesh::cube(1.0);
+    let copy = mesh.clone();
+    assert!(std::ptr::eq(mesh.vertices(), copy.vertices()));
+    assert_eq!(mesh.fingerprint(), copy.fingerprint());
+}
+
+#[test]
+fn fingerprint_follows_content() {
+    assert_eq!(Mesh::cube(1.0).fingerprint(), Mesh::cube(1.0).fingerprint());
+    assert_ne!(Mesh::cube(1.0).fingerprint(), Mesh::cube(2.0).fingerprint());
+    assert_eq!(
+        Mesh::cube(1.0).vertex_count(),
+        Mesh::cube(2.0).vertex_count()
+    );
+}
+
+#[test]
+fn barycentric_uv_marks_each_corner() {
+    let mesh = Mesh::cube(1.0).with_barycentric_uv();
+    for tri in mesh.vertices().chunks_exact(3) {
+        assert_eq!(tri[0].uv, [1.0, 0.0]);
+        assert_eq!(tri[1].uv, [0.0, 1.0]);
+        assert_eq!(tri[2].uv, [0.0, 0.0]);
+    }
+    assert_eq!(mesh.vertex_count(), Mesh::cube(1.0).vertex_count());
+}

@@ -12,22 +12,55 @@ mod torus;
 
 use crate::pipeline::gpu_types::Vertex;
 use iced::wgpu;
+use std::sync::Arc;
 
 /// A CPU-side mesh: a named list of vertices (triangle list topology).
+///
+/// The vertices are shared, so a clone is cheap: a scene can hand the same
+/// large mesh to every frame without copying it.
 #[derive(Debug, Clone)]
 pub struct Mesh {
-    vertices: Vec<Vertex>,
+    vertices: Arc<[Vertex]>,
     label: String,
+    fingerprint: u64,
 }
 
 impl Mesh {
     /// Create a mesh from pre-built vertices.
     #[must_use]
     pub fn custom(vertices: Vec<Vertex>, label: impl Into<String>) -> Self {
+        let fingerprint = fingerprint(&vertices);
         Self {
-            vertices,
+            vertices: vertices.into(),
             label: label.into(),
+            fingerprint,
         }
+    }
+
+    /// A cheap key for the mesh's content: its length and a sample of its
+    /// vertices. The widget uploads a mesh again only when its key changes, so
+    /// a primitive rebuilt every frame stays on the GPU, while another model
+    /// with the same vertex count replaces it.
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        self.fingerprint
+    }
+
+    /// A copy whose UVs are each triangle corner's barycentric coordinate,
+    /// `(1, 0)`, `(0, 1)` and `(0, 0)`, for a fragment shader that draws edges.
+    #[must_use]
+    pub fn with_barycentric_uv(&self) -> Self {
+        const CORNERS: [[f32; 2]; 3] = [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]];
+        let vertices = self
+            .vertices
+            .iter()
+            .enumerate()
+            .map(|(i, v)| Vertex {
+                uv: CORNERS[i % 3],
+                ..*v
+            })
+            .collect();
+        Self::custom(vertices, self.label.clone())
     }
 
     /// Number of vertices (= triangle count × 3 for triangle lists).
@@ -69,6 +102,7 @@ impl Mesh {
         MeshBuffer {
             buffer: self.to_buffer(device),
             vertex_count: self.vertex_count(),
+            fingerprint: self.fingerprint,
         }
     }
 
@@ -79,7 +113,7 @@ impl Mesh {
     /// "inverted" variants of symmetric geometry.
     #[must_use]
     pub fn mirror_y(&self) -> Self {
-        let mut verts = self.vertices.clone();
+        let mut verts = self.vertices.to_vec();
         for v in &mut verts {
             v.pos[1] = -v.pos[1];
             v.normal[1] = -v.normal[1];
@@ -88,10 +122,7 @@ impl Mesh {
         for tri in verts.chunks_exact_mut(3) {
             tri.swap(1, 2);
         }
-        Self {
-            vertices: verts,
-            label: format!("{} (mirror_y)", self.label),
-        }
+        Self::custom(verts, format!("{} (mirror_y)", self.label))
     }
 }
 
@@ -380,11 +411,20 @@ impl MeshBuilder {
     /// Consume the builder and produce the final [`Mesh`].
     #[must_use]
     pub fn build(self) -> Mesh {
-        Mesh {
-            vertices: self.vertices,
-            label: self.label,
-        }
+        Mesh::custom(self.vertices, self.label)
     }
+}
+
+/// Mix the vertex count and up to 16 evenly spaced vertices into one key.
+fn fingerprint(vertices: &[Vertex]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    vertices.len().hash(&mut hasher);
+    let step = (vertices.len() / 16).max(1);
+    for v in vertices.iter().step_by(step).take(16) {
+        bytemuck::bytes_of(v).hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// Compute a unit face normal from three vertices via cross product.
@@ -416,6 +456,7 @@ fn face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
 pub struct MeshBuffer {
     buffer: wgpu::Buffer,
     vertex_count: u32,
+    fingerprint: u64,
 }
 
 impl MeshBuffer {
@@ -429,6 +470,12 @@ impl MeshBuffer {
     #[must_use]
     pub fn vertex_count(&self) -> u32 {
         self.vertex_count
+    }
+
+    /// The [`Mesh::fingerprint`] of the mesh this buffer holds.
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        self.fingerprint
     }
 }
 

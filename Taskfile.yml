@@ -42,12 +42,12 @@ tasks:
     aliases:
       - test
     cmds:
-      - cargo test --features vulkan -- --show-output
+      - cargo test --features vulkan,model -- --show-output
 
   test:unit:
     desc: Run unit tests only (no GPU required)
     cmds:
-      - cargo test --lib -- --show-output
+      - cargo test --lib --features model -- --show-output
 
   test:gpu:
     desc: Run GPU integration tests only (requires Vulkan)
@@ -100,7 +100,7 @@ tasks:
     env:
       CARGO_TARGET_DIR: "{{.ROOT_DIR}}/target/crates-io"
     cmds:
-      - cargo test --features vulkan -- --show-output
+      - cargo test --features vulkan,model -- --show-output
       - cargo publish --dry-run
 
   crates-io:publish:

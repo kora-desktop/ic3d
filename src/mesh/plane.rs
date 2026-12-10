@@ -44,10 +44,7 @@ impl Mesh {
                 uv: [1.0, 1.0],
             },
         ];
-        Self {
-            vertices,
-            label: "ic3d plane".into(),
-        }
+        Self::custom(vertices, "ic3d plane")
     }
 }
 
