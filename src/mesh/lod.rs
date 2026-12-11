@@ -95,7 +95,7 @@ impl LodMesh {
     }
 
     fn level_triangles(&self, level: usize) -> usize {
-        self.chunks
+        self.chunks()
             .iter()
             .filter_map(|c| c.levels.get(level).or(c.levels.last()))
             .map(|l| l.index_count as usize / 3)
@@ -192,8 +192,14 @@ fn positions(vertices: &[Vertex]) -> VertexDataAdapter<'_> {
 
 type Welded<'a> = (Cow<'a, [Vertex]>, Option<Cow<'a, [[u8; 4]]>>, Vec<u32>);
 
+/// Normals of faces meeting at less than this angle (cosine of 45°) are
+/// averaged where a mesh has a normal per face.
+const SMOOTH_COS: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
 /// The mesh with identical corners shared, as simplifying needs: an
-/// unindexed mesh repeats each shared corner once per triangle.
+/// unindexed mesh repeats each shared corner once per triangle. A mesh with
+/// a normal per face shares almost none, so its normals are first smoothed
+/// across gentle edges, as a scan without normals should look anyway.
 fn welded(mesh: &Mesh) -> Welded<'_> {
     let vertices = mesh.vertices();
     let colors = mesh.colors();
@@ -204,11 +210,40 @@ fn welded(mesh: &Mesh) -> Welded<'_> {
             indices.to_vec(),
         );
     }
+    if !per_face_normals(vertices) {
+        let (count, remap) = shared(vertices, colors);
+        if count * 2 <= vertices.len() {
+            return gather(vertices, colors, count, remap);
+        }
+    }
+    smoothed(vertices, colors)
+}
+
+/// Whether hardly any corners repeat, judged from the first triangles: a
+/// mesh with a normal per face.
+fn per_face_normals(vertices: &[Vertex]) -> bool {
+    let sample = &vertices[..vertices.len().min(30_000)];
+    let (count, _) = meshopt::generate_vertex_remap(sample, None);
+    count * 2 > sample.len()
+}
+
+/// How many distinct corners `vertices` and `colors` hold, and which one
+/// each is.
+fn shared(vertices: &[Vertex], colors: Option<&[[u8; 4]]>) -> (usize, Vec<u32>) {
     let mut streams = vec![VertexStream::new(vertices.as_ptr())];
     if let Some(c) = colors {
         streams.push(VertexStream::new(c.as_ptr()));
     }
-    let (count, remap) = meshopt::generate_vertex_remap_multi(vertices.len(), &streams, None);
+    meshopt::generate_vertex_remap_multi(vertices.len(), &streams, None)
+}
+
+/// The distinct corners `remap` names, as an indexed mesh.
+fn gather<'a>(
+    vertices: &[Vertex],
+    colors: Option<&[[u8; 4]]>,
+    count: usize,
+    remap: Vec<u32>,
+) -> Welded<'a> {
     let mut shared = vec![Vertex::zeroed(); count];
     let mut shared_colors = colors.map(|_| vec![[0_u8; 4]; count]);
     for (i, &to) in remap.iter().enumerate() {
@@ -218,6 +253,92 @@ fn welded(mesh: &Mesh) -> Welded<'_> {
         }
     }
     (Cow::Owned(shared), shared_colors.map(Cow::Owned), remap)
+}
+
+/// `vertices`, three per triangle, welded by position, each corner's
+/// normal the area-weighted mean of the faces at its position that meet its
+/// own face at a gentle angle; corners left alike are shared.
+fn smoothed<'a>(vertices: &[Vertex], colors: Option<&[[u8; 4]]>) -> Welded<'a> {
+    let at = meshopt::generate_position_remap(&positions(vertices));
+    // Corners grouped by position: `start[p]..start[p + 1]` in `corners`.
+    let n = vertices.len();
+    let mut start = vec![0_u32; n + 1];
+    for &p in &at {
+        start[p as usize + 1] += 1;
+    }
+    for i in 0..n {
+        start[i + 1] += start[i];
+    }
+    let mut fill = start.clone();
+    let mut corners = vec![0_u32; n];
+    for (c, &p) in at.iter().enumerate() {
+        corners[fill[p as usize] as usize] = c as u32;
+        fill[p as usize] += 1;
+    }
+    drop((at, fill));
+    // Each face's normal scaled by its area, and its unit normal.
+    let faces: Vec<(Vec3, Vec3)> = vertices
+        .chunks_exact(3)
+        .map(|t| {
+            let p = |i: usize| Vec3::from(t[i].pos);
+            let n = (p(1) - p(0)).cross(p(2) - p(0));
+            (n, n.normalize_or_zero())
+        })
+        .collect();
+    // Positions are split into ranges welded on every core, then joined.
+    let ranges: Vec<std::ops::Range<usize>> = {
+        let step = n.div_ceil(64).max(1);
+        (0..n).step_by(step).map(|a| a..(a + step).min(n)).collect()
+    };
+    let parts = parallel(&ranges, |range| {
+        let mut out = Vec::new();
+        let mut out_colors = Vec::new();
+        let mut ids = Vec::new();
+        for p in range.clone() {
+            let group = &corners[start[p] as usize..start[p + 1] as usize];
+            let first = out.len();
+            for &c in group {
+                let c = c as usize;
+                let unit = faces.get(c / 3).map_or(Vec3::ZERO, |f| f.1);
+                let mut sum = Vec3::ZERO;
+                for &d in group {
+                    if let Some(&(area, other)) = faces.get(d as usize / 3) {
+                        if other.dot(unit) >= SMOOTH_COS {
+                            sum += area;
+                        }
+                    }
+                }
+                let mut vertex = vertices[c];
+                if let Some(normal) = sum.try_normalize() {
+                    vertex.normal = normal.into();
+                }
+                let color = colors.map_or([0; 4], |cs| cs[c]);
+                let same = (first..out.len()).find(|&i| out[i] == vertex && out_colors[i] == color);
+                let id = same.unwrap_or_else(|| {
+                    out.push(vertex);
+                    out_colors.push(color);
+                    out.len() - 1
+                });
+                ids.push((c as u32, id as u32));
+            }
+        }
+        (out, out_colors, ids)
+    });
+    let total = parts.iter().map(|p| p.0.len()).sum();
+    let mut out = Vec::with_capacity(total);
+    let mut out_colors = colors.map(|_| Vec::with_capacity(total));
+    let mut remap = vec![0_u32; n];
+    for (vertices, part_colors, ids) in parts {
+        let offset = out.len() as u32;
+        for (c, id) in ids {
+            remap[c as usize] = offset + id;
+        }
+        out.extend(vertices);
+        if let Some(oc) = &mut out_colors {
+            oc.extend(part_colors);
+        }
+    }
+    (Cow::Owned(out), out_colors.map(Cow::Owned), remap)
 }
 
 /// Build one chunk's levels from `part`, triangles indexing `all`.

@@ -9,11 +9,15 @@ use iced::wgpu;
 #[cfg(feature = "lod")]
 pub(crate) const LOD_MIN_TRIANGLES: usize = 1 << 17;
 
+/// Where a worker leaves the levels it built.
+#[cfg(feature = "lod")]
+type Ready = std::sync::Arc<parking_lot::Mutex<Option<crate::mesh::LodMesh>>>;
+
 /// The level builds in flight, one slot per draw group.
 #[derive(Default)]
 pub(crate) struct LodJobs {
     #[cfg(feature = "lod")]
-    pending: Vec<Option<std::sync::mpsc::Receiver<crate::mesh::LodMesh>>>,
+    pending: Vec<Option<Ready>>,
 }
 
 impl LodJobs {
@@ -29,15 +33,15 @@ impl LodJobs {
                         return None;
                     }
                     let mesh = group.mesh.clone();
-                    let (send, receive) = std::sync::mpsc::channel();
+                    let ready = Ready::default();
+                    let slot = ready.clone();
+                    // A build for a mesh replaced meanwhile fills a slot no
+                    // one reads.
                     std::thread::Builder::new()
                         .name("ic3d-lod".into())
-                        .spawn(move || {
-                            // The receiver is gone when the mesh changed meanwhile.
-                            let _ = send.send(mesh.lod());
-                        })
+                        .spawn(move || *slot.lock() = Some(mesh.lod()))
                         .ok()?;
-                    Some(receive)
+                    Some(ready)
                 })
                 .collect();
         }
@@ -49,15 +53,12 @@ impl LodJobs {
     pub(crate) fn finish(&mut self, device: &wgpu::Device, buffers: &mut [MeshBuffer]) {
         #[cfg(feature = "lod")]
         for (slot, buffer) in self.pending.iter_mut().zip(buffers) {
-            let Some(receive) = slot else { continue };
-            match receive.try_recv() {
-                Ok(lod) => {
-                    *buffer = lod.upload(device);
-                    *slot = None;
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => *slot = None,
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            }
+            let Some(ready) = slot else { continue };
+            let Some(lod) = ready.lock().take() else {
+                continue;
+            };
+            *buffer = lod.upload(device);
+            *slot = None;
         }
         #[cfg(not(feature = "lod"))]
         let _ = (device, buffers);

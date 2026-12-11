@@ -44,7 +44,26 @@ The vertex format and the bind groups change once, here, before LOD depends on t
 - At load, off the main thread: split each mesh into clusters of about 128 triangles (`meshopt::build_meshlets`), group neighbours, simplify each group to half its triangles with its outer edges locked (`meshopt::simplify`), split the result into clusters again, and repeat to a single root. The result is a DAG in which every cluster knows its own error and its parent's error.
 - Per frame, a compute pass walks the clusters: draw one whose own projected error is under a pixel and whose parent's is over. Cull by box and by a normal cone, write the survivors to an indirect argument buffer, and draw with `multi_draw_indexed_indirect` where the adapter has it (Vulkan, Metal, DX12), or one indirect draw per cluster batch where it does not.
 - Nanite's own rasteriser of tiny triangles in software and its visibility buffer need 64-bit atomics on images, which wgpu does not offer on every backend. ic3d keeps the hardware rasteriser; LOD keeps triangles at about a pixel, where it does well enough.
-- Until the compute path lands, a simpler first step: a chain of whole-mesh levels at 1/2, 1/4 and so on (meshopt simplify), with the level picked from the model's size on screen. That alone takes Lucy from 28 M to about 2 M triangles at the framed view.
+- Until the compute path lands, the first step is in: levels per chunk (below).
+
+#### Levels per chunk (now, feature `lod`)
+
+- `Mesh::lod()` builds a `LodMesh` on every core. It welds the mesh (a mesh with a normal per face, as scans without normals load, first gets its normals smoothed across edges under 45°), sorts its triangles in space (`meshopt::spatial_sort_triangles`) and cuts them into chunks of 65,536 triangles. Each chunk is halved again and again by `meshopt::simplify` with its border locked, so neighbouring chunks at different levels meet without cracks, until a halving no longer removes 15 % or 256 triangles remain.
+- Each level uses a subset of the finer level's vertices. Vertices are stored coarsest first, so a level uses a prefix of the vertex list, and the index lists are stored coarsest first too: phase 4 can upload a chunk's coarse levels alone.
+- `RenderPipeline3D::draw_lod` picks, per chunk, the coarsest level whose error covers at most a pixel (`LodView::max_error`) at the chunk's nearest point, for the instance nearest the camera. A vertex the next level drops carries a morph target, the nearest vertex that level keeps along the mesh's edges; as the chunk shrinks on screen the vertices slide onto their targets, and the switch happens when they arrive, so nothing pops. The weight comes from the distance alone: no state between frames.
+- The scene widget draws a mesh of 131,072 triangles or more in full at once and builds its levels on a worker thread, swapping them in when ready. Shadows use the same levels, without culling.
+
+Measured like the table above, 1920×1080, 120 frames orbiting at the framed view. Build is on 32 threads.
+
+| Model | Triangles | Level build | Drawn (p50) | Frame p50 / p95 before | Frame p50 / p95 with levels |
+|---|---|---|---|---|---|
+| Thai statue | 10 M | 4.2 s | 0.60 M | 15.8 / 19.1 | 2.0 / 3.2 |
+| Lucy | 28 M | 12.1 s | 1.07 M | 38.0 / 39.7 | 3.2 / 4.3 |
+| Rungholt | 6.7 M | 1.9 s | 6.67 M | 13.8 / 16.5 | 12.0 / 13.9 |
+| Generated terrain (`gen:100`, 64 tiles) | 100 M | 29.5 s | 3.1 M | 137 / 141 | 15.1 / 20.6 |
+
+- Rungholt is blocks: every face meets its neighbours at a right angle or a texture seam, so there is little to simplify.
+- The coarsest a chunk gets is bounded by its locked border, about 1,500 triangles: the terrain's 1,536 chunks never draw fewer than 2.4 M. Merging neighbouring chunks' coarse levels, the cluster DAG above, lifts that bound.
 
 ### 4. Mesh streaming
 
