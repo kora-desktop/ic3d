@@ -39,5 +39,54 @@ fn material_uniforms_carry_the_cutoff() {
 
 #[test]
 fn uniforms_match_the_wgsl_size() {
-    assert_eq!(std::mem::size_of::<MaterialUniforms>(), 32);
+    assert_eq!(std::mem::size_of::<MaterialUniforms>(), 96);
+}
+
+#[test]
+fn pbr_values_reach_the_uniforms() {
+    let m = Material::new([1.0; 4])
+        .with_finish(1.0, 0.25)
+        .with_emissive([0.5, 0.0, 0.0])
+        .with_transmission(0.75, 1.33, 0.5)
+        .with_clearcoat(1.0, 0.1)
+        .with_sheen([0.2, 0.3, 0.4], 0.6, 0.9);
+    assert_eq!(m.finish(), (1.0, 0.25));
+    assert_eq!(m.emissive(), [0.5, 0.0, 0.0]);
+    let u = m.uniforms();
+    assert_eq!(u.finish, [1.0, 0.25, 0.75, 1.33]);
+    assert_eq!(u.emissive, [0.5, 0.0, 0.0, 0.0]);
+    assert_eq!(u.coat, [1.0, 0.1, 0.6, 0.5]);
+    assert_eq!(u.sheen, [0.2, 0.3, 0.4, 0.9]);
+    // A plain material is a rough dielectric.
+    assert_eq!(Material::default().finish(), (0.0, 1.0));
+}
+
+fn validate(fragment: &str) {
+    let source = crate::compose_shader(fragment);
+    let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| {
+        panic!("{}", e.emit_to_string(&source));
+    });
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+}
+
+#[test]
+fn the_shaders_validate_with_pbr_lighting() {
+    validate(crate::pipeline::shaders::BLINN_PHONG_WGSL);
+    validate(
+        "@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    let view = normalize(scene.camera_position - in.world_pos);
+    let s = material_surface(in, normalize(in.world_normal), view);
+    var color = material_environment_light(s, scene.ambient);
+    for (var i = 0u; i < scene.light_count; i++) {
+        color += material_light(s, normalize(-lights[i].direction), lights[i].color);
+    }
+    return vec4(color, material_alpha(s));
+}",
+    );
 }

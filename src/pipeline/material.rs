@@ -86,13 +86,21 @@ fn halve(src: &[u8], width: u32, height: u32) -> Vec<u8> {
     out
 }
 
-/// How a surface is drawn. The defaults are an opaque, one-sided white.
+/// How a surface is drawn. The defaults are an opaque, one-sided, rough
+/// white dielectric.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Material {
     base_color: [f32; 4],
     base_color_texture: Option<MaterialTexture>,
     alpha_cutoff: Option<f32>,
     double_sided: bool,
+    /// `[metallic, roughness, transmission, ior]`.
+    finish: [f32; 4],
+    emissive: [f32; 3],
+    /// `[clearcoat, clearcoat roughness, sheen roughness, specular]`.
+    coat: [f32; 4],
+    /// Sheen colour and iridescence.
+    sheen: [f32; 4],
 }
 
 impl Default for Material {
@@ -102,6 +110,10 @@ impl Default for Material {
             base_color_texture: None,
             alpha_cutoff: None,
             double_sided: false,
+            finish: [0.0, 1.0, 0.0, 1.5],
+            emissive: [0.0; 3],
+            coat: [0.0, 0.0, 0.0, 1.0],
+            sheen: [0.0; 4],
         }
     }
 }
@@ -128,6 +140,61 @@ impl Material {
     pub fn with_alpha_cutoff(mut self, cutoff: f32) -> Self {
         self.alpha_cutoff = Some(cutoff);
         self
+    }
+
+    /// How metallic (0 to 1) and how rough (0 mirror to 1 matte) it is, for
+    /// `material_pbr` in shaders.
+    #[must_use]
+    pub fn with_finish(mut self, metallic: f32, roughness: f32) -> Self {
+        self.finish[0] = metallic.clamp(0.0, 1.0);
+        self.finish[1] = roughness.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Light the surface gives off, linear RGB (may pass 1).
+    #[must_use]
+    pub fn with_emissive(mut self, emissive: [f32; 3]) -> Self {
+        self.emissive = emissive;
+        self
+    }
+
+    /// Let `transmission` (0 to 1) of the light through, as glass does, with
+    /// index of refraction `ior` and dielectric reflection strength `specular`.
+    #[must_use]
+    pub fn with_transmission(mut self, transmission: f32, ior: f32, specular: f32) -> Self {
+        self.finish[2] = transmission.clamp(0.0, 1.0);
+        self.finish[3] = ior.max(1.0);
+        self.coat[3] = specular.max(0.0);
+        self
+    }
+
+    /// A clear lacquer of strength `clearcoat` and `roughness` on top.
+    #[must_use]
+    pub fn with_clearcoat(mut self, clearcoat: f32, roughness: f32) -> Self {
+        self.coat[0] = clearcoat.clamp(0.0, 1.0);
+        self.coat[1] = roughness.clamp(0.0, 1.0);
+        self
+    }
+
+    /// A cloth-like sheen of linear RGB `color` and `roughness`, and a
+    /// thin-film rainbow of strength `iridescence`.
+    #[must_use]
+    pub fn with_sheen(mut self, color: [f32; 3], roughness: f32, iridescence: f32) -> Self {
+        self.sheen = [color[0], color[1], color[2], iridescence.clamp(0.0, 1.0)];
+        self.coat[2] = roughness.clamp(0.0, 1.0);
+        self
+    }
+
+    /// `(metallic, roughness)`.
+    #[must_use]
+    pub fn finish(&self) -> (f32, f32) {
+        (self.finish[0], self.finish[1])
+    }
+
+    /// The emitted light, linear RGB.
+    #[must_use]
+    pub fn emissive(&self) -> [f32; 3] {
+        self.emissive
     }
 
     /// Draw both sides of each face, not only the front.
@@ -166,6 +233,10 @@ impl Material {
             base_color: self.base_color,
             // A cut-off of -1 keeps every pixel.
             params: [self.alpha_cutoff.unwrap_or(-1.0), 0.0, 0.0, 0.0],
+            finish: self.finish,
+            emissive: [self.emissive[0], self.emissive[1], self.emissive[2], 0.0],
+            coat: self.coat,
+            sheen: self.sheen,
         }
     }
 }
@@ -177,6 +248,10 @@ pub(crate) struct MaterialUniforms {
     base_color: [f32; 4],
     /// `[alpha_cutoff, 0, 0, 0]`.
     params: [f32; 4],
+    finish: [f32; 4],
+    emissive: [f32; 4],
+    coat: [f32; 4],
+    sheen: [f32; 4],
 }
 
 /// A [`Material`] uploaded for drawing: its bind group and whether it needs
