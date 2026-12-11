@@ -7,6 +7,7 @@
 use crate::mesh::Mesh;
 use crate::overlay::base::Overlay;
 use crate::pipeline::gpu_types::InstanceData;
+use crate::pipeline::material::Material;
 use crate::pipeline::post_process::PostProcessPass;
 use crate::pipeline::render_pipeline::PipelineConfig;
 use crate::pipeline::shaders::BLINN_PHONG_WGSL;
@@ -15,6 +16,7 @@ use crate::scene::object::SceneObjectId;
 use iced::wgpu;
 use iced::Rectangle;
 use std::fmt;
+use std::sync::Arc;
 
 /// Factory closure that creates post-processing passes at pipeline init time.
 ///
@@ -42,6 +44,9 @@ pub struct MeshDrawGroup {
     pub mesh: Mesh,
     /// Per-instance transform data for this mesh.
     pub instances: Vec<InstanceData>,
+    /// The surface material; opaque white when `None`. Uploaded again only
+    /// when a different `Arc` is given.
+    pub material: Option<Arc<Material>>,
 }
 
 impl MeshDrawGroup {
@@ -51,7 +56,15 @@ impl MeshDrawGroup {
             id: None,
             mesh,
             instances,
+            material: None,
         }
+    }
+
+    /// Draw this group with `material`.
+    #[must_use]
+    pub fn with_material(mut self, material: impl Into<Arc<Material>>) -> Self {
+        self.material = Some(material.into());
+        self
     }
 
     /// Assign a [`SceneObjectId`] to this draw group.
