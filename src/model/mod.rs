@@ -19,6 +19,7 @@ mod indexed;
 mod obj;
 mod picture;
 mod ply;
+mod ply_binary;
 pub mod raster;
 mod skin;
 mod stl;
