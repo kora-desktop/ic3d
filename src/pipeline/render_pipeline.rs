@@ -731,8 +731,11 @@ impl RenderPipeline3D {
                 .as_ref()
                 .expect("ic3d: prepare() before render()");
             let mut double_sided = false;
+            let mut bound: Option<&GpuMaterial> = None;
             for draw in draws {
                 let material = draw.material.unwrap_or(default);
+                let changed = !bound.is_some_and(|b| std::ptr::eq(b, material));
+                bound = Some(material);
                 if material.double_sided() != double_sided {
                     double_sided = material.double_sided();
                     pass.set_pipeline(if double_sided {
@@ -741,7 +744,7 @@ impl RenderPipeline3D {
                         &self.main_pipeline
                     });
                 }
-                draw.record(&mut pass, &self.white_colors, Some(material));
+                draw.record(&mut pass, &self.white_colors, changed.then_some(material));
             }
         }
 
