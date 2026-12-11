@@ -24,6 +24,7 @@ fn pieces(mesh: &Mesh, per_chunk: usize) -> Vec<Owned> {
     let mut out = Vec::new();
     split(mesh, per_chunk, |p| {
         out.push((p.vertices.into_owned(), p.indices, p.min, p.max));
+        assert!(p.colors.is_none());
     });
     out
 }
@@ -87,4 +88,29 @@ fn empty_mesh_gives_one_empty_piece() {
     let got = pieces(&Mesh::indexed(Vec::new(), Vec::new(), "empty"), 4);
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].1.as_deref(), Some(&[][..]));
+}
+
+#[test]
+fn colours_follow_their_vertices() {
+    let (vertices, indices) = strip(5);
+    let colors: Vec<[f32; 4]> = (0..vertices.len())
+        .map(|i| [i as f32 / 10.0, 0.0, 0.0, 1.0])
+        .collect();
+    let mesh = Mesh::indexed(vertices, indices, "strip").with_colors(&colors);
+    let stored = mesh.colors().unwrap().to_vec();
+    let mut seen = Vec::new();
+    split(&mesh, 2, |p| {
+        let piece_colors = p.colors.expect("coloured piece");
+        assert_eq!(piece_colors.len(), p.vertices.len());
+        for (v, c) in p.vertices.iter().zip(piece_colors.iter()) {
+            let i = v.pos[0] as usize;
+            seen.push((stored[i], *c));
+        }
+    });
+    assert!(seen.iter().all(|(want, got)| want == got));
+
+    let flat = mesh.with_barycentric_uv();
+    let mut count = 0;
+    split(&flat, 2, |p| count += p.colors.map_or(0, |c| c.len()));
+    assert_eq!(count, flat.vertices().len());
 }

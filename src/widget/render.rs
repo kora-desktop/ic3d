@@ -5,6 +5,7 @@
 
 use super::types::MeshDrawGroup;
 use crate::mesh::{Mesh, MeshBuffer};
+use crate::pipeline::material::{GpuMaterial, Material};
 use crate::pipeline::render_pipeline::{PipelineConfig, RenderPipeline3D};
 use crate::pipeline::shaders::BLINN_PHONG_WGSL;
 use crate::pipeline::utils::compose_shader;
@@ -14,6 +15,7 @@ use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
 use iced::Rectangle;
 use std::fmt;
+use std::sync::Arc;
 
 /// Check whether cached mesh buffers are stale relative to incoming draw groups.
 ///
@@ -103,6 +105,20 @@ impl shader::Primitive for Scene3DPrimitive {
         if meshes_changed(&pipeline.mesh_buffers, &self.draws) {
             pipeline.mesh_buffers = self.draws.iter().map(|d| d.mesh.upload(device)).collect();
         }
+        pipeline.materials.resize_with(self.draws.len(), || None);
+        for (group, slot) in self.draws.iter().zip(&mut pipeline.materials) {
+            let same = match (&group.material, &*slot) {
+                (Some(want), Some((have, _))) => Arc::ptr_eq(want, have),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                *slot = group.material.as_ref().map(|m| {
+                    let gpu = pipeline.renderer.upload_material(device, queue, m);
+                    (m.clone(), gpu)
+                });
+            }
+        }
 
         // Upload custom uniforms if provided.
         if let (Some(bytes), Some(buf)) = (&self.custom_uniforms, &pipeline.custom_uniform_buffer) {
@@ -143,7 +159,13 @@ impl shader::Primitive for Scene3DPrimitive {
         let mut offset = 0_u32;
         let mut casters = Vec::new();
         let mut draws = Vec::new();
-        for (group, mesh_buf) in self.draws.iter().zip(&pipeline.mesh_buffers) {
+        for ((group, mesh_buf), material) in self
+            .draws
+            .iter()
+            .zip(&pipeline.mesh_buffers)
+            .zip(&pipeline.materials)
+        {
+            let material = material.as_ref().map(|(_, gpu)| gpu);
             let count = group.instances.len() as u32;
             let range = offset..offset + count;
             offset += count;
@@ -153,11 +175,13 @@ impl shader::Primitive for Scene3DPrimitive {
                 .map(|i| Mat4::from_cols_array_2d(&i.model))
                 .collect();
             casters.extend(pipeline.renderer.draw_all(mesh_buf, range.clone()));
-            draws.extend(
-                pipeline
-                    .renderer
-                    .draw_visible(mesh_buf, range, view_projection, &models),
-            );
+            let visible = pipeline
+                .renderer
+                .draw_visible(mesh_buf, range, view_projection, &models);
+            draws.extend(visible.into_iter().map(|d| match material {
+                Some(m) => d.with_material(m),
+                None => d,
+            }));
         }
 
         pipeline.renderer.render_with_casters(
@@ -213,6 +237,8 @@ impl shader::Primitive for Scene3DPrimitive {
 pub(crate) struct Scene3DPipeline {
     pub(super) renderer: RenderPipeline3D,
     pub(super) mesh_buffers: Vec<MeshBuffer>,
+    // The uploaded material of each draw group, keyed by its Arc.
+    pub(super) materials: Vec<Option<(Arc<Material>, GpuMaterial)>>,
     pub(super) overlay_mesh_buffers: Vec<MeshBuffer>,
     pub(super) custom_uniform_buffer: Option<wgpu::Buffer>,
     pub(super) custom_bind_group: Option<wgpu::BindGroup>,
@@ -290,6 +316,7 @@ impl shader::Pipeline for Scene3DPipeline {
         Self {
             renderer,
             mesh_buffers: Vec::new(),
+            materials: Vec::new(),
             overlay_mesh_buffers: Vec::new(),
             custom_uniform_buffer,
             custom_bind_group,

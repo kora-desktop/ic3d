@@ -22,6 +22,7 @@ mod light;
 mod obj;
 mod picture;
 mod ply;
+mod ply_binary;
 mod pointer;
 mod pose;
 pub mod raster;

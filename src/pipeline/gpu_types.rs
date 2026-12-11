@@ -5,6 +5,17 @@ use iced::wgpu;
 
 // ──────────────────── Vertex ────────────────────
 
+/// Vertex colours at slot 2: sRGB bytes per vertex, read at `@location(11)`.
+pub(crate) const COLOR_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: 4,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &[wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Unorm8x4,
+        offset: 0,
+        shader_location: 11,
+    }],
+};
+
 /// Per-vertex data: position + normal + UV.
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 #[repr(C)]

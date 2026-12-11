@@ -24,6 +24,8 @@ pub(crate) struct Piece<'a> {
     pub vertices: Cow<'a, [Vertex]>,
     /// Indices into this piece's own vertices.
     pub indices: Option<Vec<u32>>,
+    /// A colour per vertex of this piece, when the mesh has colours.
+    pub colors: Option<Cow<'a, [[u8; 4]]>>,
     pub min: Vec3,
     pub max: Vec3,
 }
@@ -32,18 +34,26 @@ pub(crate) struct Piece<'a> {
 /// in draw order. An empty mesh gives one empty piece.
 pub(crate) fn split(mesh: &Mesh, per_chunk: usize, mut each: impl FnMut(Piece<'_>)) {
     let per_chunk = per_chunk.max(1);
+    let colors = mesh.colors();
     let Some(indices) = mesh.indices() else {
         let vertices = mesh.vertices();
         if vertices.is_empty() {
-            each(piece(Cow::Borrowed(vertices), None));
+            each(piece(
+                Cow::Borrowed(vertices),
+                None,
+                colors.map(Cow::Borrowed),
+            ));
         }
-        for part in vertices.chunks(per_chunk * 3) {
-            each(piece(Cow::Borrowed(part), None));
+        let size = per_chunk * 3;
+        for (i, part) in vertices.chunks(size).enumerate() {
+            let colors = colors.map(|c| Cow::Borrowed(&c[i * size..i * size + part.len()]));
+            each(piece(Cow::Borrowed(part), None, colors));
         }
         return;
     };
     if indices.is_empty() {
-        each(piece(Cow::Borrowed(&[]), Some(Vec::new())));
+        let colors = colors.map(|_| Cow::Borrowed(&[][..]));
+        each(piece(Cow::Borrowed(&[]), Some(Vec::new()), colors));
         return;
     }
     let all = mesh.vertices();
@@ -51,23 +61,32 @@ pub(crate) fn split(mesh: &Mesh, per_chunk: usize, mut each: impl FnMut(Piece<'_
     let mut local = vec![u32::MAX; all.len()];
     for part in indices.chunks(per_chunk * 3) {
         let mut vertices = Vec::new();
+        let mut piece_colors = Vec::new();
         let mut remapped = Vec::with_capacity(part.len());
         for &i in part {
             let slot = &mut local[i as usize];
             if *slot == u32::MAX {
                 *slot = vertices.len() as u32;
                 vertices.push(all[i as usize]);
+                if let Some(c) = colors {
+                    piece_colors.push(c[i as usize]);
+                }
             }
             remapped.push(*slot);
         }
         for &i in part {
             local[i as usize] = u32::MAX;
         }
-        each(piece(Cow::Owned(vertices), Some(remapped)));
+        let piece_colors = colors.map(|_| Cow::Owned(piece_colors));
+        each(piece(Cow::Owned(vertices), Some(remapped), piece_colors));
     }
 }
 
-fn piece(vertices: Cow<'_, [Vertex]>, indices: Option<Vec<u32>>) -> Piece<'_> {
+fn piece<'a>(
+    vertices: Cow<'a, [Vertex]>,
+    indices: Option<Vec<u32>>,
+    colors: Option<Cow<'a, [[u8; 4]]>>,
+) -> Piece<'a> {
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     for v in vertices.iter() {
@@ -78,6 +97,7 @@ fn piece(vertices: Cow<'_, [Vertex]>, indices: Option<Vec<u32>>) -> Piece<'_> {
     Piece {
         vertices,
         indices,
+        colors,
         min,
         max,
     }
@@ -88,6 +108,7 @@ fn piece(vertices: Cow<'_, [Vertex]>, indices: Option<Vec<u32>>) -> Piece<'_> {
 pub(crate) struct GpuChunk {
     vertices: wgpu::Buffer,
     indices: Option<wgpu::Buffer>,
+    colors: Option<wgpu::Buffer>,
     count: u32,
     min: Vec3,
     max: Vec3,
@@ -108,6 +129,13 @@ impl GpuChunk {
                 usage: wgpu::BufferUsages::INDEX,
             })
         });
+        let colors = piece.colors.as_ref().map(|colors| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytemuck::cast_slice(colors),
+                usage: wgpu::BufferUsages::VERTEX,
+            })
+        });
         let count = piece
             .indices
             .as_ref()
@@ -115,6 +143,7 @@ impl GpuChunk {
         Self {
             vertices,
             indices,
+            colors,
             count: u32::try_from(count).unwrap_or(u32::MAX),
             min: piece.min,
             max: piece.max,
@@ -127,6 +156,10 @@ impl GpuChunk {
 
     pub(crate) fn indices(&self) -> Option<&wgpu::Buffer> {
         self.indices.as_ref()
+    }
+
+    pub(crate) fn colors(&self) -> Option<&wgpu::Buffer> {
+        self.colors.as_ref()
     }
 
     /// Vertices to draw, or indices when the chunk has an index buffer.

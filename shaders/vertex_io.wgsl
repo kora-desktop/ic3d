@@ -14,6 +14,9 @@ struct VertexIn {
     @location(9) normal_mat_2: vec3<f32>,
 
     @location(10) material: vec4<f32>,
+
+    // Vertex colour as sRGB bytes; white when the mesh has none.
+    @location(11) color: vec4<f32>,
 }
 
 // ic3d: Standard vertex output
@@ -24,4 +27,6 @@ struct VertexOut {
     @location(2) uv: vec2<f32>,
     @location(3) material: vec4<f32>,
     @location(4) light_clip_pos: vec4<f32>,
+    // Vertex colour, linear RGBA.
+    @location(5) color: vec4<f32>,
 }

@@ -24,6 +24,7 @@ use std::sync::Arc;
 pub struct Mesh {
     vertices: Arc<[Vertex]>,
     indices: Option<Arc<[u32]>>,
+    colors: Option<Arc<[[u8; 4]]>>,
     label: String,
     fingerprint: u64,
 }
@@ -36,6 +37,7 @@ impl Mesh {
         Self {
             vertices: vertices.into(),
             indices: None,
+            colors: None,
             label: label.into(),
             fingerprint,
         }
@@ -60,9 +62,42 @@ impl Mesh {
         Self {
             vertices: vertices.into(),
             indices: Some(indices.into()),
+            colors: None,
             label: label.into(),
             fingerprint,
         }
+    }
+
+    /// The same mesh with a colour per vertex (linear RGBA, one per stored
+    /// vertex), multiplied into the surface colour. A list of another length
+    /// is ignored.
+    #[must_use]
+    pub fn with_colors(mut self, colors: &[[f32; 4]]) -> Self {
+        if colors.len() != self.vertices.len() {
+            return self;
+        }
+        self.set_colors(colors.iter().map(|c| encode_color(*c)).collect());
+        self
+    }
+
+    /// Keep `colors` and mix a sample of them into the fingerprint.
+    fn set_colors(&mut self, colors: Arc<[[u8; 4]]>) {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.fingerprint.hash(&mut hasher);
+        let step = (colors.len() / 16).max(1);
+        for c in colors.iter().step_by(step).take(16) {
+            c.hash(&mut hasher);
+        }
+        self.fingerprint = hasher.finish();
+        self.colors = Some(colors);
+    }
+
+    /// The vertex colours, sRGB-encoded bytes with straight alpha, one per
+    /// stored vertex, when the mesh has them.
+    #[must_use]
+    pub fn colors(&self) -> Option<&[[u8; 4]]> {
+        self.colors.as_deref()
     }
 
     /// A cheap key for the mesh's content: its length and a sample of its
@@ -83,19 +118,18 @@ impl Mesh {
     pub fn with_barycentric_uv(&self) -> Self {
         const CORNERS: [[f32; 2]; 3] = [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]];
         let vertices = self
-            .triangles()
-            .flat_map(|tri| {
-                let mut i = 0;
-                tri.map(|v| {
-                    i += 1;
-                    Vertex {
-                        uv: CORNERS[i - 1],
-                        ..v
-                    }
-                })
+            .corners()
+            .enumerate()
+            .map(|(i, c)| Vertex {
+                uv: CORNERS[i % 3],
+                ..self.vertices[c]
             })
             .collect();
-        Self::custom(vertices, self.label.clone())
+        let mut mesh = Self::custom(vertices, self.label.clone());
+        if let Some(colors) = &self.colors {
+            mesh.set_colors(self.corners().map(|c| colors[c]).collect());
+        }
+        mesh
     }
 
     /// Number of vertices stored. Without indices that is three per triangle.
@@ -128,6 +162,15 @@ impl Mesh {
                 None => self.vertices[t * 3 + c],
             };
             [corner(0), corner(1), corner(2)]
+        })
+    }
+
+    /// The stored vertex at each triangle corner, in draw order.
+    fn corners(&self) -> impl Iterator<Item = usize> + '_ {
+        let count = self.triangle_count() * 3;
+        (0..count).map(move |i| match &self.indices {
+            Some(indices) => indices[i] as usize,
+            None => i,
         })
     }
 
@@ -195,12 +238,24 @@ impl Mesh {
             for tri in indices.chunks_exact_mut(3) {
                 tri.swap(1, 2);
             }
-            return Self::indexed(verts, indices, label);
+            let mut mesh = Self::indexed(verts, indices, label);
+            if let Some(colors) = &self.colors {
+                mesh.set_colors(colors.clone());
+            }
+            return mesh;
         }
         for tri in verts.chunks_exact_mut(3) {
             tri.swap(1, 2);
         }
-        Self::custom(verts, label)
+        let mut mesh = Self::custom(verts, label);
+        if let Some(colors) = &self.colors {
+            let mut colors = colors.to_vec();
+            for tri in colors.chunks_exact_mut(3) {
+                tri.swap(1, 2);
+            }
+            mesh.set_colors(colors.into());
+        }
+        mesh
     }
 }
 
@@ -491,6 +546,24 @@ impl MeshBuilder {
     pub fn build(self) -> Mesh {
         Mesh::custom(self.vertices, self.label)
     }
+}
+
+/// A linear colour as sRGB-encoded bytes, alpha kept straight.
+fn encode_color(c: [f32; 4]) -> [u8; 4] {
+    let srgb = |v: f32| {
+        let v = v.clamp(0.0, 1.0);
+        let e = if v <= 0.003_130_8 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let byte = (e * 255.0).round() as u8;
+        byte
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let alpha = (c[3].clamp(0.0, 1.0) * 255.0).round() as u8;
+    [srgb(c[0]), srgb(c[1]), srgb(c[2]), alpha]
 }
 
 /// Mix the counts and up to 16 evenly spaced vertices and indices into one key.
