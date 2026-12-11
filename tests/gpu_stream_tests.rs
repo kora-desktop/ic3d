@@ -85,30 +85,42 @@ fn residency_stays_under_the_budget() {
     }
 }
 
+/// A view from 1.2 units in front of a unit sphere at `center`.
+fn view_of(center: Vec3) -> LodView {
+    let eye = center + Vec3::Z * 1.2;
+    let projection = Mat4::perspective_rh(1.0, 1.0, 0.01, 10_000.0);
+    LodView::new(
+        projection * Mat4::look_at_rh(eye, center, Vec3::Y),
+        eye,
+        1024.0,
+    )
+}
+
 #[test]
-fn spare_detail_goes_when_another_chunk_needs_room() {
+fn spare_detail_goes_when_another_mesh_needs_room() {
     let (device, _queue) = gpu_helper::gpu();
     let pipeline = pipeline(&device);
     let lod = Mesh::sphere(1.0, 400, 200).lod();
-    let mut meshes = vec![lod.upload_streaming(&device)];
-    let models = vec![vec![Mat4::IDENTITY]];
+    let mut meshes = vec![lod.upload_streaming(&device), lod.upload_streaming(&device)];
+    let (left, right) = (Vec3::X * -10.0, Vec3::X * 10.0);
+    let models = vec![
+        vec![Mat4::from_translation(left)],
+        vec![Mat4::from_translation(right)],
+    ];
     let all = StreamBudget::new(1 << 30, 1 << 30);
-    // Close to one side, then the other: with room for about one side's
-    // detail, the first side's detail makes way.
-    let front = view_from(1.2);
-    let full = stream(&device, &mut meshes, &models, &front, &all).resident_bytes;
+    // Close to one sphere, then the other, out of view of the first: with
+    // room for about one sphere's detail, the first's detail makes way.
+    let full = stream(&device, &mut meshes, &models, &view_of(left), &all).resident_bytes;
     let tight = StreamBudget::new(full, 1 << 30);
-    let back = {
-        let eye = Vec3::new(0.0, 0.0, -1.2);
-        let projection = Mat4::perspective_rh(1.0, 1.0, 0.01, 10_000.0);
-        LodView::new(
-            projection * Mat4::look_at_rh(eye, Vec3::ZERO, Vec3::Y),
-            eye,
-            1024.0,
-        )
+    let drawn = |meshes: &[ic3d::MeshBuffer]| {
+        pipeline
+            .draw_lod(&meshes[1], 0..1, &view_of(right), &models[1])
+            .iter()
+            .map(|d| d.vertex_count / 3)
+            .sum::<u32>()
     };
-    let before = triangles(&pipeline, &meshes[0], &back);
-    let stats = stream(&device, &mut meshes, &models, &back, &tight);
+    let before = drawn(&meshes);
+    let stats = stream(&device, &mut meshes, &models, &view_of(right), &tight);
     assert!(stats.resident_bytes <= full);
-    assert!(triangles(&pipeline, &meshes[0], &back) > before);
+    assert!(drawn(&meshes) > before);
 }
