@@ -29,6 +29,8 @@ gltf = { version = "1.4", default-features = false, features = ["import", "utils
 tobj = { version = "4.0", default-features = false, optional = true }
 stl_io = { version = "0.11", optional = true }
 ply-rs-bw = { version = "4.0", optional = true }
+# Levels of detail (`lod`): meshoptimizer's simplifier.
+meshopt = { version = "0.7", optional = true }
 
 [dependencies.iced]
 git = "https://github.com/playtron-os/iced.git"
@@ -39,7 +41,9 @@ features = ["wgpu", "x11", "wayland", "tokio"]
 default = []
 debug = []
 # Loading 3D model files into meshes, and drawing them on the CPU for thumbnails.
-model = ["dep:gltf", "dep:tobj", "dep:stl_io", "dep:ply-rs-bw"]
+model = ["lod", "dep:gltf", "dep:tobj", "dep:stl_io", "dep:ply-rs-bw"]
+# Simplified levels of a large mesh, picked by their error on screen.
+lod = ["dep:meshopt"]
 # wgpu comes from iced (`ic3d::wgpu`), which already builds every native backend.
 vulkan = []
 

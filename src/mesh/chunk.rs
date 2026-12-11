@@ -1,6 +1,7 @@
 //! Splitting a mesh into pieces whose GPU buffers each fit the device's
 //! limit, with a box around each piece for culling.
 
+use super::lod_level::LodLevel;
 use super::Mesh;
 use crate::pipeline::gpu_types::Vertex;
 use glam::Vec3;
@@ -109,9 +110,18 @@ pub(crate) struct GpuChunk {
     vertices: wgpu::Buffer,
     indices: Option<wgpu::Buffer>,
     colors: Option<wgpu::Buffer>,
+    first: u32,
     count: u32,
     min: Vec3,
     max: Vec3,
+    lod: Option<GpuLod>,
+}
+
+/// A chunk's levels of detail: its morph targets and where each level's
+/// triangles are, finest first.
+pub(crate) struct GpuLod {
+    pub targets: wgpu::Buffer,
+    pub levels: Vec<LodLevel>,
 }
 
 impl GpuChunk {
@@ -144,10 +154,44 @@ impl GpuChunk {
             vertices,
             indices,
             colors,
+            first: 0,
             count: u32::try_from(count).unwrap_or(u32::MAX),
             min: piece.min,
             max: piece.max,
+            lod: None,
         }
+    }
+
+    /// A chunk drawn from `indices` at the levels in `lod`; it draws the
+    /// finest level unless a draw picks another.
+    pub(crate) fn with_levels(
+        vertices: wgpu::Buffer,
+        indices: wgpu::Buffer,
+        colors: Option<wgpu::Buffer>,
+        bounds: (Vec3, Vec3),
+        lod: GpuLod,
+    ) -> Self {
+        let finest = lod.levels.first().copied();
+        Self {
+            vertices,
+            indices: Some(indices),
+            colors,
+            first: finest.map_or(0, |l| l.first_index),
+            count: finest.map_or(0, |l| l.index_count),
+            min: bounds.0,
+            max: bounds.1,
+            lod: Some(lod),
+        }
+    }
+
+    /// The chunk's levels of detail, when it has them.
+    pub(crate) fn lod(&self) -> Option<&GpuLod> {
+        self.lod.as_ref()
+    }
+
+    /// The first index of what [`Self::count`] counts.
+    pub(crate) fn first(&self) -> u32 {
+        self.first
     }
 
     pub(crate) fn vertices(&self) -> &wgpu::Buffer {

@@ -2,11 +2,14 @@
 
 use crate::math::frustum::box_outside_view;
 use crate::mesh::chunk::GpuChunk;
+use crate::mesh::lod_level::pick;
 use crate::mesh::MeshBuffer;
 use crate::pipeline::buffer::{BufferPool, DynBuffer};
 use crate::pipeline::gpu_types::{
-    GpuLight, InstanceData, SceneUniforms, Vertex, COLOR_LAYOUT, MAX_LIGHTS,
+    GpuLight, InstanceData, SceneUniforms, Vertex, COLOR_LAYOUT, LOD_PARAMS_LAYOUT, MAX_LIGHTS,
+    MORPH_LAYOUT,
 };
+use crate::pipeline::lod::{self, LodDraw, LodView};
 use crate::pipeline::material::{GpuMaterial, Material};
 use crate::pipeline::post_process::PostProcessPass;
 use crate::pipeline::shadow::{DrawCall, ShadowPass};
@@ -69,6 +72,7 @@ pub struct RenderPipeline3D {
     // White, made in the first prepare() (it needs the queue)
     default_material: Option<GpuMaterial>,
     white_colors: wgpu::Buffer,
+    lod_params: wgpu::Buffer,
     // Overlay render (depth always passes, no depth write)
     overlay_pipeline: wgpu::RenderPipeline,
     // Kept alive — layout is referenced by the bind group
@@ -243,6 +247,8 @@ impl RenderPipeline3D {
                         Some(Vertex::layout()),
                         Some(InstanceData::layout()),
                         Some(COLOR_LAYOUT),
+                        Some(MORPH_LAYOUT),
+                        Some(LOD_PARAMS_LAYOUT),
                     ],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
@@ -319,6 +325,8 @@ impl RenderPipeline3D {
                     Some(Vertex::layout()),
                     Some(InstanceData::layout()),
                     Some(COLOR_LAYOUT),
+                    Some(MORPH_LAYOUT),
+                    Some(LOD_PARAMS_LAYOUT),
                 ],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
@@ -386,6 +394,7 @@ impl RenderPipeline3D {
             material_layout,
             default_material: None,
             white_colors,
+            lod_params: lod::params_table(device),
             overlay_pipeline,
             _main_bind_group_layout: main_bind_group_layout,
             main_bind_group,
@@ -531,6 +540,67 @@ impl RenderPipeline3D {
             })
             .map(|c| chunk_draw(c, self.instance_buffer.raw(), instance_range.clone()))
             .collect()
+    }
+
+    /// Like [`draw_visible()`](Self::draw_visible), drawing each chunk of a
+    /// mesh with levels ([`LodMesh`](crate::LodMesh)) at the coarsest level
+    /// whose error `view` allows, judged by the instance nearest the camera.
+    /// Its vertices morph toward the next level as the switch nears, so
+    /// levels change without popping. Chunks without levels draw in full.
+    #[must_use]
+    pub fn draw_lod<'a>(
+        &'a self,
+        mesh: &'a MeshBuffer,
+        instance_range: std::ops::Range<u32>,
+        view: &LodView,
+        models: &[Mat4],
+    ) -> Vec<DrawCall<'a>> {
+        let chunks = mesh.chunks();
+        let single = chunks.len() == 1;
+        let view_projection = view.view_projection();
+        let mut draws = Vec::with_capacity(chunks.len());
+        for c in chunks {
+            let (min, max) = c.bounds();
+            let seen: Vec<&Mat4> = models
+                .iter()
+                .filter(|m| {
+                    single || !view.culls() || !box_outside_view(view_projection * **m, min, max)
+                })
+                .collect();
+            if seen.is_empty() {
+                continue;
+            }
+            let mut draw = chunk_draw(c, self.instance_buffer.raw(), instance_range.clone());
+            let Some(levels) = c.lod() else {
+                draws.push(draw);
+                continue;
+            };
+            let center = (min + max) * 0.5;
+            let radius = (max - min).length() * 0.5;
+            let pixels = seen
+                .iter()
+                .map(|m| {
+                    let scale = m
+                        .x_axis
+                        .truncate()
+                        .length()
+                        .max(m.y_axis.truncate().length())
+                        .max(m.z_axis.truncate().length());
+                    scale * view.pixels_per_unit(m.transform_point3(center), radius * scale)
+                })
+                .fold(0.0_f32, f32::max);
+            let (k, weight) = pick(&levels.levels, pixels, view.error_budget());
+            let level = levels.levels[k];
+            draw.first_index = level.first_index;
+            draw.vertex_count = level.index_count;
+            draw.lod = Some(LodDraw {
+                targets: &levels.targets,
+                level: k as u32,
+                weight,
+            });
+            draws.push(draw);
+        }
+        draws
     }
 
     /// Add a post-processing pass to the chain.
@@ -744,7 +814,12 @@ impl RenderPipeline3D {
                         &self.main_pipeline
                     });
                 }
-                draw.record(&mut pass, &self.white_colors, changed.then_some(material));
+                draw.record(
+                    &mut pass,
+                    &self.white_colors,
+                    &self.lod_params,
+                    changed.then_some(material),
+                );
             }
         }
 
@@ -860,7 +935,7 @@ impl RenderPipeline3D {
         }
 
         for draw in draws {
-            draw.record(&mut pass, &self.white_colors, None);
+            draw.record(&mut pass, &self.white_colors, &self.lod_params, None);
         }
     }
 
@@ -925,6 +1000,8 @@ impl RenderPipeline3D {
                 material: None,
                 instance_buffer: &dummy_instance_buf,
                 vertex_count: 3, // minimum triangle
+                first_index: 0,
+                lod: None,
                 instance_range: 0..1,
             })
             .collect();
@@ -982,7 +1059,12 @@ impl RenderPipeline3D {
                 .as_ref()
                 .expect("ic3d: a material made above");
             for draw in &draws {
-                draw.record(&mut pass, &self.white_colors, Some(default));
+                draw.record(
+                    &mut pass,
+                    &self.white_colors,
+                    &self.lod_params,
+                    Some(default),
+                );
             }
         }
 
@@ -1050,6 +1132,8 @@ fn chunk_draw<'a>(
         material: None,
         instance_buffer,
         vertex_count: chunk.count(),
+        first_index: chunk.first(),
+        lod: None,
         instance_range,
     }
 }
