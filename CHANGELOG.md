@@ -1,3 +1,26 @@
+# [1.5.0](https://github.com/kora-desktop/ic3d/compare/v1.4.0...v1.5.0) (2026-12-11)
+
+
+### Bug Fixes
+
+* **deps:** draw with the wgpu iced re-exports ([2725d42](https://github.com/kora-desktop/ic3d/commit/2725d422619a8c89a6d6f2c14d3788fdb68ba0f2))
+* **deps:** drop the debug module's unused wgpu import ([9927f9d](https://github.com/kora-desktop/ic3d/commit/9927f9d34bd062f1313d3b236cbce9c5c6d570b9))
+* **deps:** follow iced master to wgpu 770860d1 ([7dbe464](https://github.com/kora-desktop/ic3d/commit/7dbe464b2f7adf82b50e1254b54b71dd1f6ac4a2))
+* **deps:** follow iced's wgpu pin to 05bb38c0 ([c782224](https://github.com/kora-desktop/ic3d/commit/c782224f77b17a910d61ff5b995d60def1b4bfe3))
+* **deps:** follow iced's wgpu pin to 6357d2ad ([76cf1c5](https://github.com/kora-desktop/ic3d/commit/76cf1c56e214cc7f802a71c5cddfd3bcc250e084))
+* **deps:** follow iced's wgpu pin to edb663b8 ([a1612b7](https://github.com/kora-desktop/ic3d/commit/a1612b7b1722cd23140ee1e99b1e06493123ba9e))
+* **deps:** lock iced at the merge of its wgpu 31 move ([cc1e66a](https://github.com/kora-desktop/ic3d/commit/cc1e66a31b15fbecd35f47ead565889abe0026d4))
+* **deps:** move to iced master for the Wayland teardown fix ([b5330fe](https://github.com/kora-desktop/ic3d/commit/b5330fe1a46b6cbe2f45b0b3432509a9d79f50c7))
+* **deps:** move to wgpu 31 ([d9511b7](https://github.com/kora-desktop/ic3d/commit/d9511b7b48f9ea8a2c444978663c884b60382e27))
+* **deps:** pin wgpu to its merged v31 commit ([d122f20](https://github.com/kora-desktop/ic3d/commit/d122f20c292281ca8d9163e5720ca563b6ff0209))
+* **deps:** take the wgpu fix for the iOS Simulator ([94df8f1](https://github.com/kora-desktop/ic3d/commit/94df8f1ca7787101702d82bfff3798a93fceae87))
+* **deps:** update locked crates with security fixes ([fd1bceb](https://github.com/kora-desktop/ic3d/commit/fd1bceb46ccbf9840949fd3919124337fbf3cf59))
+
+
+### Features
+
+* **model:** read glTF, OBJ, STL and PLY models and orbit them ([7a3d85e](https://github.com/kora-desktop/ic3d/commit/7a3d85e9b6c4ac0d70e99c27f0e2661c33a7852b))
+
 # [1.4.0](https://github.com/playtron-os/ic3d/compare/v1.3.0...v1.4.0) (2026-11-02)
 
 
