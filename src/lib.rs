@@ -53,11 +53,12 @@ pub use pipeline::gpu_types::{
     GpuLight, InstanceData, SceneUniforms, Vertex, LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_POINT,
     LIGHT_TYPE_SPOT, MAX_LIGHTS,
 };
+pub use pipeline::material::{GpuMaterial, Material, MaterialTexture};
 pub use pipeline::post_process::PostProcessPass;
 pub use pipeline::render_pipeline::{PipelineConfig, RenderPipeline3D};
 pub use pipeline::shaders::{
-    BLINN_PHONG_WGSL, FLAT_COLOR_WGSL, SCENE_UNIFORMS_WGSL, SHADOW_PCF_WGSL, STANDARD_VS_WGSL,
-    VERTEX_IO_WGSL,
+    BLINN_PHONG_WGSL, FLAT_COLOR_WGSL, MATERIAL_WGSL, SCENE_UNIFORMS_WGSL, SHADOW_PCF_WGSL,
+    STANDARD_VS_WGSL, VERTEX_IO_WGSL,
 };
 pub use pipeline::shadow::{DrawCall, ShadowPass};
 pub use pipeline::utils::compose_shader;

@@ -12,6 +12,9 @@ pub const VERTEX_IO_WGSL: &str = include_str!("../../shaders/vertex_io.wgsl");
 /// Standard `vs_main` vertex shader. Requires [`SCENE_UNIFORMS_WGSL`] and [`VERTEX_IO_WGSL`].
 pub const STANDARD_VS_WGSL: &str = include_str!("../../shaders/standard_vs.wgsl");
 
+/// The `@group(2)` material and `material_base_color(in)`. Requires [`VERTEX_IO_WGSL`].
+pub const MATERIAL_WGSL: &str = include_str!("../../shaders/material.wgsl");
+
 /// 9-tap PCF shadow sampling: `sample_shadow_pcf(in.light_clip_pos, 2048.0)`.
 pub const SHADOW_PCF_WGSL: &str = include_str!("../../shaders/shadow_pcf.wgsl");
 

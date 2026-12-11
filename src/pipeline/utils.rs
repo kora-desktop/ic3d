@@ -1,7 +1,8 @@
 //! Utility functions.
 
 use crate::pipeline::shaders::{
-    FLAT_COLOR_WGSL, SCENE_UNIFORMS_WGSL, SHADOW_PCF_WGSL, STANDARD_VS_WGSL, VERTEX_IO_WGSL,
+    FLAT_COLOR_WGSL, MATERIAL_WGSL, SCENE_UNIFORMS_WGSL, SHADOW_PCF_WGSL, STANDARD_VS_WGSL,
+    VERTEX_IO_WGSL,
 };
 
 /// Compose a complete WGSL shader from a consumer fragment shader.
@@ -18,8 +19,13 @@ use crate::pipeline::shaders::{
 #[must_use]
 pub fn compose_shader(fragment_wgsl: &str) -> String {
     format!(
-        "{}\n{}\n{}\n{}\n{}",
-        SCENE_UNIFORMS_WGSL, VERTEX_IO_WGSL, STANDARD_VS_WGSL, SHADOW_PCF_WGSL, fragment_wgsl,
+        "{}\n{}\n{}\n{}\n{}\n{}",
+        SCENE_UNIFORMS_WGSL,
+        VERTEX_IO_WGSL,
+        STANDARD_VS_WGSL,
+        MATERIAL_WGSL,
+        SHADOW_PCF_WGSL,
+        fragment_wgsl,
     )
 }
 

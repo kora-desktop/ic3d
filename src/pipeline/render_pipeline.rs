@@ -4,7 +4,10 @@ use crate::math::frustum::box_outside_view;
 use crate::mesh::chunk::GpuChunk;
 use crate::mesh::MeshBuffer;
 use crate::pipeline::buffer::{BufferPool, DynBuffer};
-use crate::pipeline::gpu_types::{GpuLight, InstanceData, SceneUniforms, Vertex, MAX_LIGHTS};
+use crate::pipeline::gpu_types::{
+    GpuLight, InstanceData, SceneUniforms, Vertex, COLOR_LAYOUT, MAX_LIGHTS,
+};
+use crate::pipeline::material::{GpuMaterial, Material};
 use crate::pipeline::post_process::PostProcessPass;
 use crate::pipeline::shadow::{DrawCall, ShadowPass};
 use crate::pipeline::utils::compose_overlay_shader;
@@ -60,6 +63,12 @@ impl<'a> PipelineConfig<'a> {
 pub struct RenderPipeline3D {
     // Main render
     main_pipeline: wgpu::RenderPipeline,
+    // The same without back-face culling, for double-sided materials
+    double_sided_pipeline: wgpu::RenderPipeline,
+    material_layout: wgpu::BindGroupLayout,
+    // White, made in the first prepare() (it needs the queue)
+    default_material: Option<GpuMaterial>,
+    white_colors: wgpu::Buffer,
     // Overlay render (depth always passes, no depth write)
     overlay_pipeline: wgpu::RenderPipeline,
     // Kept alive — layout is referenced by the bind group
@@ -204,12 +213,13 @@ impl RenderPipeline3D {
         );
 
         // Pipeline layout: group 0 (scene) + optional group 1 (custom)
-        let bind_group_layouts: Vec<Option<&wgpu::BindGroupLayout>> =
-            if let Some(custom) = config.custom_bind_group_layout {
-                vec![Some(&main_bind_group_layout), Some(custom)]
-            } else {
-                vec![Some(&main_bind_group_layout)]
-            };
+        // and group 2 (material).
+        let material_layout = GpuMaterial::layout(device);
+        let bind_group_layouts: Vec<Option<&wgpu::BindGroupLayout>> = vec![
+            Some(&main_bind_group_layout),
+            config.custom_bind_group_layout,
+            Some(&material_layout),
+        ];
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ic3d main pipeline layout"),
@@ -222,57 +232,65 @@ impl RenderPipeline3D {
             source: wgpu::ShaderSource::Wgsl(main_shader_wgsl.into()),
         });
 
-        let main_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ic3d main pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &main_shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(Vertex::layout()), Some(InstanceData::layout())],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: msaa_samples,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &main_shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: output_format,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::SrcAlpha,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Max,
-                        },
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make_main = |label: &str, cull_mode: Option<wgpu::Face>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &main_shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[
+                        Some(Vertex::layout()),
+                        Some(InstanceData::layout()),
+                        Some(COLOR_LAYOUT),
+                    ],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: msaa_samples,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &main_shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: output_format,
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::SrcAlpha,
+                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Max,
+                            },
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let main_pipeline = make_main("ic3d main pipeline", Some(wgpu::Face::Back));
+        let double_sided_pipeline = make_main("ic3d double-sided pipeline", None);
 
         // Overlay pipeline — flat (unlit) shader, depth always passes (no depth write).
         // Used for gizmos, grid lines, and other helpers that render on top of geometry.
@@ -297,7 +315,11 @@ impl RenderPipeline3D {
             vertex: wgpu::VertexState {
                 module: &overlay_shader,
                 entry_point: Some("vs_main"),
-                buffers: &[Some(Vertex::layout()), Some(InstanceData::layout())],
+                buffers: &[
+                    Some(Vertex::layout()),
+                    Some(InstanceData::layout()),
+                    Some(COLOR_LAYOUT),
+                ],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             primitive: wgpu::PrimitiveState {
@@ -343,8 +365,27 @@ impl RenderPipeline3D {
             cache: None,
         });
 
+        // White for every vertex of the largest chunk, for meshes without colours.
+        let white_colors = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ic3d white vertex colours"),
+            size: (MeshBuffer::CHUNK_TRIANGLES * 3 * 4) as u64,
+            usage: wgpu::BufferUsages::VERTEX,
+            mapped_at_creation: true,
+        });
+        white_colors
+            .slice(..)
+            .get_mapped_range_mut()
+            .expect("a buffer mapped at creation is writable")
+            .slice(..)
+            .fill(255);
+        white_colors.unmap();
+
         Self {
             main_pipeline,
+            double_sided_pipeline,
+            material_layout,
+            default_material: None,
+            white_colors,
             overlay_pipeline,
             _main_bind_group_layout: main_bind_group_layout,
             main_bind_group,
@@ -436,6 +477,23 @@ impl RenderPipeline3D {
         )
     }
 
+    /// Upload `material` for drawing with [`DrawCall::with_material`].
+    #[must_use]
+    pub fn upload_material(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        material: &Material,
+    ) -> GpuMaterial {
+        GpuMaterial::upload(device, queue, &self.material_layout, material)
+    }
+
+    fn ensure_default_material(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.default_material.is_none() {
+            self.default_material = Some(self.upload_material(device, queue, &Material::default()));
+        }
+    }
+
     /// A [`DrawCall`] for each chunk of an uploaded mesh, with one instance range.
     #[must_use]
     pub fn draw_all<'a>(
@@ -495,6 +553,7 @@ impl RenderPipeline3D {
     ) {
         // Advance buffer pool — recycle buffers the GPU is done with
         self.buffer_pool.advance_frame();
+        self.ensure_default_material(device, queue);
 
         // Resize MSAA textures if target size changed
         if self.msaa_size != target_size {
@@ -667,8 +726,25 @@ impl RenderPipeline3D {
                 pass.set_bind_group(1, cbg, &[]);
             }
 
+            let default = self
+                .default_material
+                .as_ref()
+                .expect("ic3d: prepare() before render()");
+            let mut double_sided = false;
+            let mut bound: Option<&GpuMaterial> = None;
             for draw in draws {
-                draw.record(&mut pass);
+                let material = draw.material.unwrap_or(default);
+                let changed = !bound.is_some_and(|b| std::ptr::eq(b, material));
+                bound = Some(material);
+                if material.double_sided() != double_sided {
+                    double_sided = material.double_sided();
+                    pass.set_pipeline(if double_sided {
+                        &self.double_sided_pipeline
+                    } else {
+                        &self.main_pipeline
+                    });
+                }
+                draw.record(&mut pass, &self.white_colors, changed.then_some(material));
             }
         }
 
@@ -784,7 +860,7 @@ impl RenderPipeline3D {
         }
 
         for draw in draws {
-            draw.record(&mut pass);
+            draw.record(&mut pass, &self.white_colors, None);
         }
     }
 
@@ -799,6 +875,7 @@ impl RenderPipeline3D {
         vertex_buffers: &[&wgpu::Buffer],
         custom_bind_group: Option<&wgpu::BindGroup>,
     ) {
+        self.ensure_default_material(device, queue);
         // Tiny offscreen targets
         let warmup_size = 8_u32;
         let (color_view, depth_view) = create_msaa_textures(
@@ -844,6 +921,8 @@ impl RenderPipeline3D {
             .map(|vb| DrawCall {
                 vertex_buffer: vb,
                 index_buffer: None,
+                color_buffer: None,
+                material: None,
                 instance_buffer: &dummy_instance_buf,
                 vertex_count: 3, // minimum triangle
                 instance_range: 0..1,
@@ -898,8 +977,12 @@ impl RenderPipeline3D {
                 pass.set_bind_group(1, cbg, &[]);
             }
 
+            let default = self
+                .default_material
+                .as_ref()
+                .expect("ic3d: a material made above");
             for draw in &draws {
-                draw.record(&mut pass);
+                draw.record(&mut pass, &self.white_colors, Some(default));
             }
         }
 
@@ -963,6 +1046,8 @@ fn chunk_draw<'a>(
     DrawCall {
         vertex_buffer: chunk.vertices(),
         index_buffer: chunk.indices(),
+        color_buffer: chunk.colors(),
+        material: None,
         instance_buffer,
         vertex_count: chunk.count(),
         instance_range,

@@ -27,7 +27,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let NdotV = max(dot(N, V), 0.0);
 
     // Material from instance data: (r, g, b, shininess)
-    let base_color = in.material.xyz;
+    let base_color = in.material.xyz * material_base_color(in).rgb;
     let shininess = max(in.material.w, 1.0);
 
     // Dielectric F0 (0.04 is standard for non-metallic surfaces)

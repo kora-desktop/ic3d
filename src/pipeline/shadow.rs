@@ -1,6 +1,7 @@
 //! Shadow map pass — depth-only render from the light's perspective.
 
 use crate::pipeline::gpu_types::{InstanceData, Vertex};
+use crate::pipeline::material::GpuMaterial;
 use iced::wgpu;
 
 /// Shadow map resolution and GPU resources.
@@ -162,7 +163,7 @@ impl ShadowPass {
         pass.set_bind_group(0, &self.bind_group, &[]);
 
         for draw in draws {
-            draw.record(&mut pass);
+            draw.record_geometry(&mut pass);
         }
     }
 }
@@ -172,15 +173,42 @@ pub struct DrawCall<'a> {
     pub vertex_buffer: &'a wgpu::Buffer,
     /// `u32` indices into `vertex_buffer`, for an indexed draw.
     pub index_buffer: Option<&'a wgpu::Buffer>,
+    /// A colour per vertex (`Unorm8x4`, sRGB); white when `None`.
+    pub color_buffer: Option<&'a wgpu::Buffer>,
+    /// The surface material; the pipeline's white when `None`.
+    pub material: Option<&'a GpuMaterial>,
     pub instance_buffer: &'a wgpu::Buffer,
     /// Vertices to draw, or indices when `index_buffer` is set.
     pub vertex_count: u32,
     pub instance_range: std::ops::Range<u32>,
 }
 
-impl DrawCall<'_> {
-    /// Bind the buffers and draw into `pass`.
-    pub fn record(&self, pass: &mut wgpu::RenderPass<'_>) {
+impl<'a> DrawCall<'a> {
+    /// The same draw with `material`.
+    #[must_use]
+    pub fn with_material(mut self, material: &'a GpuMaterial) -> Self {
+        self.material = Some(material);
+        self
+    }
+
+    /// Bind the colours (or `white`), the material's bind group at group 2
+    /// when given, and the geometry, and draw into `pass`.
+    pub fn record(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        white: &wgpu::Buffer,
+        material: Option<&GpuMaterial>,
+    ) {
+        pass.set_vertex_buffer(2, self.color_buffer.unwrap_or(white).slice(..));
+        if let Some(material) = material {
+            pass.set_bind_group(2, material.bind_group(), &[]);
+        }
+        self.record_geometry(pass);
+    }
+
+    /// Bind the vertices, instances and indices and draw: what a depth-only
+    /// pass needs.
+    pub fn record_geometry(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
         match self.index_buffer {

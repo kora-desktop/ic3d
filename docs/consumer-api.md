@@ -127,6 +127,8 @@ impl Scene3DProgram for MyScene {
 }
 ```
 
+**Materials** (`@group(2)`): `MeshDrawGroup::new(mesh, instances).with_material(Arc::new(Material::new(rgba).with_base_color_texture(MaterialTexture::new(rgba8, w, h)).with_alpha_cutoff(0.5).with_double_sided(true)))`. Build the `MaterialTexture` off the render thread: it makes its mip chain then. The widget uploads a material again only when a different `Arc` is given. `Mesh::with_colors` adds a colour per vertex. A custom fragment shader can call `material_base_color(in)` for the base colour times texture times vertex colour, with the cut-off applied; without the widget, upload with `RenderPipeline3D::upload_material` and use `DrawCall::with_material`.
+
 **Post-processing**: return a factory closure from `post_process_factory()`:
 ```rust
 fn post_process_factory(&self) -> Option<PostProcessFactory> {

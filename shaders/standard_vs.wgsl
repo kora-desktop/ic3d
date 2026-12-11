@@ -13,6 +13,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.world_normal = wn;
     out.uv = in.uv;
     out.material = in.material;
+    out.color = vec4<f32>(pow(in.color.rgb, vec3<f32>(2.2)), in.color.a);
     // Shadow map lookup uses primary light (index 0)
     out.light_clip_pos = lights[0].shadow_projection * world;
     return out;
