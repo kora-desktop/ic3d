@@ -197,6 +197,8 @@ pub struct Material {
     attenuation: [f32; 4],
     /// `[film ior, film thickness (nm), anisotropy, anisotropy rotation]`.
     film: [f32; 4],
+    /// Scatter colour and the share of light scattered.
+    scatter: [f32; 4],
 }
 
 impl Default for Material {
@@ -217,6 +219,7 @@ impl Default for Material {
             specular_color: [1.0, 1.0, 1.0, 0.0],
             attenuation: [1.0, 1.0, 1.0, 0.0],
             film: [1.3, 400.0, 0.0, 0.0],
+            scatter: [1.0, 1.0, 1.0, 0.0],
         }
     }
 }
@@ -360,6 +363,15 @@ impl Material {
         self
     }
 
+    /// Send `share` (0 to 1) of the light that would reach the diffuse
+    /// surface under it and back out in `color` (linear RGB), reaching past
+    /// the side the light falls on and glowing where light is behind.
+    #[must_use]
+    pub fn with_scatter(mut self, share: f32, color: [f32; 3]) -> Self {
+        self.scatter = [color[0], color[1], color[2], share.clamp(0.0, 1.0)];
+        self
+    }
+
     /// `(metallic, roughness)`.
     #[must_use]
     pub fn finish(&self) -> (f32, f32) {
@@ -450,6 +462,7 @@ impl Material {
             specular_color: self.specular_color,
             attenuation: self.attenuation,
             film: self.film,
+            scatter: self.scatter,
             uv,
         }
     }
@@ -470,6 +483,7 @@ pub(crate) struct MaterialUniforms {
     specular_color: [f32; 4],
     attenuation: [f32; 4],
     film: [f32; 4],
+    scatter: [f32; 4],
     /// Two rows of each slot's UV transform.
     uv: [[f32; 4]; 16],
 }

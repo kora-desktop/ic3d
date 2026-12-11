@@ -102,3 +102,18 @@ fn specular_glossiness_converts_to_metal_rough() {
     assert!(metal > 0.9, "{metal}");
     assert!(gold.x > gold.z, "{gold}");
 }
+
+#[test]
+fn scattering_glows_in_its_colour_when_lit_from_behind() {
+    let red = MaterialLayers {
+        scatter: 1.0,
+        scatter_color: [1.0, 0.0, 0.0],
+        ..MaterialLayers::default()
+    };
+    let behind = [(Vec3::NEG_Z, Vec3::ONE)];
+    let plain = shade(&point(MaterialLayers::default()), 0.0, &behind);
+    let lit = shade(&point(red), 0.0, &behind);
+    assert_eq!(plain.color, Vec3::ZERO);
+    assert!(lit.color.x > 0.1 && lit.color.y == 0.0, "{}", lit.color);
+    assert_eq!(lit.through, Vec3::ZERO);
+}

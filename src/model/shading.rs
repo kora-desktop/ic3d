@@ -48,6 +48,11 @@ pub struct MaterialLayers {
     pub anisotropy: f32,
     /// The stretch's direction, radians from the tangent.
     pub anisotropy_rotation: f32,
+    /// Share of the light that enters the surface and scatters back out
+    /// (`KHR_materials_scatter` with transmission), 0 to 1.
+    pub scatter: f32,
+    /// The colour light comes back out in, linear RGB.
+    pub scatter_color: [f32; 3],
 }
 
 impl Default for MaterialLayers {
@@ -70,6 +75,8 @@ impl Default for MaterialLayers {
             iridescence_thickness: 400.0,
             anisotropy: 0.0,
             anisotropy_rotation: 0.0,
+            scatter: 0.0,
+            scatter_color: [1.0; 3],
         }
     }
 }
@@ -163,8 +170,12 @@ pub(crate) fn shade(p: &Point, ambient: f32, lights: &[Incoming]) -> Shaded {
 
     let irradiance = environment(n, 1.0) * ambient;
     let mut color = environment(reflected, reflect_rough) * ambient * specular_albedo * p.occlusion;
-    let diffuse_share = (Vec3::ONE - fresnel) * (1.0 - transmission);
+    let scatter = l.scatter.clamp(0.0, 1.0) * (1.0 - p.metallic);
+    let diffuse_share = (Vec3::ONE - fresnel) * (1.0 - transmission) * (1.0 - scatter);
     color += diffuse_color * irradiance * diffuse_share * p.occlusion;
+    if scatter > 0.0 {
+        color += subsurface(p, scatter, fresnel, irradiance, lights);
+    }
     for &(dir, radiance) in lights {
         let n_l = n.dot(dir);
         if n_l <= 0.0 {
@@ -173,7 +184,8 @@ pub(crate) fn shade(p: &Point, ambient: f32, lights: &[Incoming]) -> Shaded {
         let h = (dir + v).normalize_or(n);
         let f = schlick(f0, f90, v.dot(h).max(0.0));
         let spec = f * ggx(n.dot(h), n_v, n_l, rough);
-        let diffuse = (Vec3::ONE - f) * diffuse_color * FRAC_1_PI * (1.0 - transmission);
+        let diffuse =
+            (Vec3::ONE - f) * diffuse_color * FRAC_1_PI * (1.0 - transmission) * (1.0 - scatter);
         color += (diffuse + spec) * radiance * n_l;
     }
 
@@ -229,6 +241,30 @@ pub(crate) fn shade(p: &Point, ambient: f32, lights: &[Incoming]) -> Shaded {
     }
     Shaded { color, through }
 }
+
+/// Light that enters a scattering surface and comes back out in its scatter
+/// colour: diffuse light wrapped past the terminator, and light from behind
+/// glowing through where the surface faces away from it.
+fn subsurface(
+    p: &Point,
+    scatter: f32,
+    fresnel: Vec3,
+    irradiance: Vec3,
+    lights: &[Incoming],
+) -> Vec3 {
+    let tint = Vec3::from(p.layers.scatter_color) * scatter;
+    let mut color = tint * irradiance * (Vec3::ONE - fresnel) * p.occlusion;
+    for &(dir, radiance) in lights {
+        let wrapped = ((p.normal.dot(dir) + SCATTER_WRAP) / (1.0 + SCATTER_WRAP)).max(0.0);
+        let behind = p.view.dot(-dir).max(0.0).powi(4) * 0.5;
+        color += tint * radiance * (wrapped * FRAC_1_PI + behind);
+    }
+    color
+}
+
+/// How far past the terminator scattered light reaches, as a share of a
+/// quarter turn.
+const SCATTER_WRAP: f32 = 0.5;
 
 /// GGX distribution times Smith height-correlated visibility.
 fn ggx(n_h: f32, n_v: f32, n_l: f32, roughness: f32) -> f32 {

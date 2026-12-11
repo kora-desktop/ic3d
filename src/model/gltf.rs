@@ -53,6 +53,7 @@ pub(super) fn read(
     bytes: &[u8],
     format: Format,
     base: Option<&Path>,
+    scene: Option<usize>,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Model, LoadError> {
     let (document, blob, pointers) = document(bytes)?;
@@ -77,7 +78,11 @@ pub(super) fn read(
         .collect();
     progress(0.4);
 
-    let placed = placed_meshes(&document, animated_visibility);
+    let scene = scene
+        .filter(|&i| i < document.scenes().len())
+        .or_else(|| document.default_scene().map(|s| s.index()))
+        .or_else(|| document.scenes().next().map(|s| s.index()));
+    let placed = placed_meshes(&document, animated_visibility, scene);
     let total: usize = placed
         .iter()
         .filter_map(|&(_, m)| document.meshes().nth(m))
@@ -140,7 +145,7 @@ pub(super) fn read(
         .map(|a| animation(&a, &buffers, &read_pointers))
         .filter(|a| !a.channels().is_empty())
         .collect();
-    let mut unsupported = unsupported(&document);
+    let mut unsupported = Vec::new();
     if unread_pointers {
         unsupported.push("some animated values".into());
     }
@@ -158,6 +163,7 @@ pub(super) fn read(
         .with_skins(skins)
         .with_lights(lights(&document), light_nodes(&document))
         .with_cameras(cameras(&document))
+        .with_scenes(scene_names(&document), scene)
         .with_unsupported(unsupported))
 }
 
@@ -251,21 +257,6 @@ fn friendly(extension: &str) -> &str {
     }
 }
 
-/// What the document uses that is not drawn, or drawn only roughly.
-fn unsupported(document: &::gltf::Document) -> Vec<String> {
-    let mut out = Vec::new();
-    if document
-        .extensions_used()
-        .any(|e| e == "KHR_materials_scatter")
-    {
-        out.push("subsurface scattering".into());
-    }
-    if document.scenes().len() > 1 {
-        out.push("scenes other than the first".into());
-    }
-    out
-}
-
 /// Every node's rest transform and parent.
 fn nodes(document: &::gltf::Document) -> Vec<ModelNode> {
     let mut parents = vec![None; document.nodes().len()];
@@ -299,13 +290,27 @@ fn hidden(node: &::gltf::Node) -> bool {
         == Some(false)
 }
 
-/// `(node, mesh)` for each node with a mesh in the default scene, or in the
-/// first scene, or anywhere when the file has no scene. Hidden nodes are
-/// left out unless an animation can show them.
-fn placed_meshes(document: &::gltf::Document, keep_hidden: bool) -> Vec<(usize, usize)> {
-    let scene = document
-        .default_scene()
-        .or_else(|| document.scenes().next());
+/// Each scene's name, or "Scene N" (counting from 1) for one without.
+fn scene_names(document: &::gltf::Document) -> Vec<String> {
+    document
+        .scenes()
+        .map(|s| {
+            s.name()
+                .filter(|n| !n.trim().is_empty())
+                .map_or_else(|| format!("Scene {}", s.index() + 1), str::to_owned)
+        })
+        .collect()
+}
+
+/// `(node, mesh)` for each node with a mesh in scene `scene`, or anywhere
+/// when the file has no scene. Hidden nodes are left out unless an
+/// animation can show them.
+fn placed_meshes(
+    document: &::gltf::Document,
+    keep_hidden: bool,
+    scene: Option<usize>,
+) -> Vec<(usize, usize)> {
+    let scene = scene.and_then(|i| document.scenes().nth(i));
     let mut out = Vec::new();
     let Some(scene) = scene else {
         for node in document.nodes() {
@@ -792,8 +797,12 @@ fn layers(m: &::gltf::Material) -> MaterialLayers {
     l.specular_color =
         rgb("KHR_materials_specular", "specularColorFactor").unwrap_or(l.specular_color);
     l.transmission = get("KHR_materials_transmission", "transmissionFactor").unwrap_or(0.0);
-    // Scattering sends the light back out: draw it as a solid surface.
+    // Scattering sends the light that enters back out, in its colour.
     if m.extension_value("KHR_materials_scatter").is_some() {
+        let strength = get("KHR_materials_scatter", "scatterStrengthFactor").unwrap_or(1.0);
+        l.scatter = (l.transmission * strength).clamp(0.0, 1.0);
+        l.scatter_color =
+            rgb("KHR_materials_scatter", "multiscatterColorFactor").unwrap_or(l.scatter_color);
         l.transmission = 0.0;
     }
     l.thickness = get("KHR_materials_volume", "thicknessFactor").unwrap_or(0.0);
