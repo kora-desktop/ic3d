@@ -122,6 +122,8 @@ pub(crate) struct GpuChunk {
 pub(crate) struct GpuLod {
     pub targets: wgpu::Buffer,
     pub levels: Vec<LodLevel>,
+    /// The finest level on the GPU; finer ones are not uploaded.
+    pub resident: usize,
 }
 
 impl GpuChunk {
@@ -164,6 +166,7 @@ impl GpuChunk {
 
     /// A chunk drawn from `indices` at the levels in `lod`; it draws the
     /// finest level unless a draw picks another.
+    #[cfg(feature = "lod")]
     pub(crate) fn with_levels(
         vertices: wgpu::Buffer,
         indices: wgpu::Buffer,
@@ -171,7 +174,7 @@ impl GpuChunk {
         bounds: (Vec3, Vec3),
         lod: GpuLod,
     ) -> Self {
-        let finest = lod.levels.first().copied();
+        let finest = lod.levels.get(lod.resident).copied();
         Self {
             vertices,
             indices: Some(indices),

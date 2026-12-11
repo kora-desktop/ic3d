@@ -116,3 +116,25 @@ fn an_empty_mesh_has_no_chunks() {
     assert_eq!(lod.chunk_count(), 0);
     assert_eq!(lod.triangle_count(), 0);
 }
+
+#[test]
+fn sample_keeps_a_spread_with_its_own_vertices() {
+    let indices: Vec<u32> = (0..300).collect();
+    let (sample, used) = super::sample(&indices, 300, 10);
+    assert_eq!(sample.len(), 30);
+    assert_eq!(used.len(), 30);
+    assert_eq!(used[3], 30);
+    assert!(sample.iter().all(|&i| (i as usize) < used.len()));
+}
+
+#[test]
+fn preview_is_about_the_size_asked() {
+    let mesh = sphere();
+    let preview = mesh.preview(500);
+    assert!(preview.triangle_count() > 0);
+    assert!(
+        preview.triangle_count() <= 1000,
+        "{}",
+        preview.triangle_count()
+    );
+}

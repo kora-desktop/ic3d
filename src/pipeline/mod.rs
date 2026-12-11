@@ -11,4 +11,5 @@ pub mod post_process;
 pub mod render_pipeline;
 pub mod shaders;
 pub mod shadow;
+pub mod texture_stream;
 pub mod utils;

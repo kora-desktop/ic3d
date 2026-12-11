@@ -556,40 +556,25 @@ impl RenderPipeline3D {
         models: &[Mat4],
     ) -> Vec<DrawCall<'a>> {
         let chunks = mesh.chunks();
-        let single = chunks.len() == 1;
-        let view_projection = view.view_projection();
+        let cull = view.culls() && chunks.len() > 1;
         let mut draws = Vec::with_capacity(chunks.len());
         for c in chunks {
             let (min, max) = c.bounds();
-            let seen: Vec<&Mat4> = models
-                .iter()
-                .filter(|m| {
-                    single || !view.culls() || !box_outside_view(view_projection * **m, min, max)
-                })
-                .collect();
-            if seen.is_empty() {
+            let Some(pixels) = lod::chunk_pixels(view, min, max, models, cull) else {
                 continue;
-            }
+            };
             let mut draw = chunk_draw(c, self.instance_buffer.raw(), instance_range.clone());
             let Some(levels) = c.lod() else {
                 draws.push(draw);
                 continue;
             };
-            let center = (min + max) * 0.5;
-            let radius = (max - min).length() * 0.5;
-            let pixels = seen
-                .iter()
-                .map(|m| {
-                    let scale = m
-                        .x_axis
-                        .truncate()
-                        .length()
-                        .max(m.y_axis.truncate().length())
-                        .max(m.z_axis.truncate().length());
-                    scale * view.pixels_per_unit(m.transform_point3(center), radius * scale)
-                })
-                .fold(0.0_f32, f32::max);
-            let (k, weight) = pick(&levels.levels, pixels, view.error_budget());
+            let (wanted, weight) = pick(&levels.levels, pixels, view.error_budget());
+            // A streamed chunk without the wanted level yet draws its finest.
+            let (k, weight) = if wanted < levels.resident {
+                (levels.resident, 0.0)
+            } else {
+                (wanted, weight)
+            };
             let level = levels.levels[k];
             draw.first_index = level.first_index;
             draw.vertex_count = level.index_count;

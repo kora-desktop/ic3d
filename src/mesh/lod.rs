@@ -35,7 +35,7 @@ const MIN_REDUCTION: f32 = 0.85;
 #[derive(Debug, Clone)]
 pub struct LodMesh {
     chunks: Arc<[LodChunk]>,
-    label: String,
+    pub(crate) label: String,
     fingerprint: u64,
     vertex_count: u32,
 }
@@ -121,20 +121,45 @@ impl LodMesh {
             empty.fingerprint = self.fingerprint;
             return empty;
         }
+        self.upload_from(device, |_| 0)
+    }
+
+    /// Upload each chunk's levels from `resident(chunk)` to the coarsest.
+    pub(crate) fn upload_from(
+        &self,
+        device: &wgpu::Device,
+        resident: impl Fn(&LodChunk) -> usize,
+    ) -> MeshBuffer {
+        if self.chunks.is_empty() {
+            let mut empty = Mesh::custom(Vec::new(), self.label.clone()).upload(device);
+            empty.fingerprint = self.fingerprint;
+            return empty;
+        }
         let chunks = self
             .chunks
             .iter()
-            .map(|c| upload_chunk(device, &self.label, c))
+            .map(|c| upload_prefix(device, &self.label, c, resident(c)))
             .collect();
         MeshBuffer {
             chunks,
             vertex_count: self.vertex_count,
             fingerprint: self.fingerprint,
+            source: None,
         }
     }
 }
 
-fn upload_chunk(device: &wgpu::Device, label: &str, chunk: &LodChunk) -> GpuChunk {
+/// Upload `chunk`'s levels from `resident` to the coarsest: a prefix of its
+/// vertices and of its indices.
+pub(crate) fn upload_prefix(
+    device: &wgpu::Device,
+    label: &str,
+    chunk: &LodChunk,
+    resident: usize,
+) -> GpuChunk {
+    let level = chunk.levels[resident];
+    let vertices = level.vertex_count as usize;
+    let indices = (level.first_index + level.index_count) as usize;
     use wgpu::util::DeviceExt;
     let buffer = |contents: &[u8], usage| {
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -145,21 +170,93 @@ fn upload_chunk(device: &wgpu::Device, label: &str, chunk: &LodChunk) -> GpuChun
     };
     let vertex = wgpu::BufferUsages::VERTEX;
     GpuChunk::with_levels(
-        buffer(bytemuck::cast_slice(&chunk.vertices), vertex),
+        buffer(bytemuck::cast_slice(&chunk.vertices[..vertices]), vertex),
         buffer(
-            bytemuck::cast_slice(&chunk.indices),
+            bytemuck::cast_slice(&chunk.indices[..indices]),
             wgpu::BufferUsages::INDEX,
         ),
         chunk
             .colors
             .as_ref()
-            .map(|c| buffer(bytemuck::cast_slice(c), vertex)),
+            .map(|c| buffer(bytemuck::cast_slice(&c[..vertices]), vertex)),
         (chunk.min, chunk.max),
         GpuLod {
-            targets: buffer(bytemuck::cast_slice(&chunk.targets), vertex),
+            targets: buffer(bytemuck::cast_slice(&chunk.targets[..vertices]), vertex),
             levels: chunk.levels.clone(),
+            resident,
         },
     )
+}
+
+/// About `triangles` of `mesh`'s triangles, its vertices merged on a grid
+/// with no regard for its topology, each with its face's normal.
+pub(crate) fn preview(mesh: &Mesh, triangles: usize) -> Mesh {
+    let vertices = mesh.vertices();
+    let identity: Vec<u32>;
+    let indices = match mesh.indices() {
+        Some(indices) => indices,
+        None => {
+            identity = (0..vertices.len() as u32).collect();
+            &identity
+        }
+    };
+    let kept = if indices.len() / 3 <= triangles {
+        indices.to_vec()
+    } else {
+        let (sample, used) = sample(indices, vertices.len(), triangles * PREVIEW_SAMPLE);
+        let local: Vec<Vertex> = used.iter().map(|&v| vertices[v as usize]).collect();
+        meshopt::simplify_sloppy(&sample, &positions(&local), triangles * 3, f32::MAX, None)
+            .into_iter()
+            .map(|i| used[i as usize])
+            .collect()
+    };
+    let colors = mesh.colors();
+    let mut out = Vec::with_capacity(kept.len());
+    let mut out_colors = Vec::with_capacity(if colors.is_some() { kept.len() } else { 0 });
+    for tri in kept.chunks_exact(3) {
+        let tri = [tri[0], tri[1], tri[2]];
+        let corners = tri.map(|i| vertices[i as usize]);
+        let p = corners.map(|v| Vec3::from(v.pos));
+        let normal = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+        for (corner, i) in corners.into_iter().zip(tri) {
+            out.push(Vertex {
+                normal: normal.into(),
+                ..corner
+            });
+            if let Some(c) = colors {
+                out_colors.push(c[i as usize]);
+            }
+        }
+    }
+    let mut preview = Mesh::custom(out, format!("{} preview", mesh.label()));
+    if colors.is_some() {
+        preview.set_colors(out_colors.into());
+    }
+    preview
+}
+
+/// How many times the preview's triangles [`preview`] simplifies from: a
+/// spread of the mesh's triangles, so its time does not grow with the mesh.
+const PREVIEW_SAMPLE: usize = 8;
+
+/// Every so many of `indices`' triangles, about `count`, indexing their own
+/// vertex list, and the original index of each of those vertices.
+fn sample(indices: &[u32], vertex_count: usize, count: usize) -> (Vec<u32>, Vec<u32>) {
+    let stride = (indices.len() / 3).div_ceil(count.max(1)).max(1);
+    let mut local = vec![u32::MAX; vertex_count];
+    let mut used = Vec::new();
+    let mut out = Vec::with_capacity(count * 3 + 3);
+    for tri in indices.chunks_exact(3).step_by(stride) {
+        for &v in tri {
+            let slot = &mut local[v as usize];
+            if *slot == u32::MAX {
+                *slot = used.len() as u32;
+                used.push(v);
+            }
+            out.push(*slot);
+        }
+    }
+    (out, used)
 }
 
 /// Run `f` over `items` on every core, keeping their order.

@@ -70,10 +70,30 @@ Measured like the table above, 1920×1080, 120 frames orbiting at the framed vie
 - Store the cluster DAG in a cache file next to the model's thumbnail cache, coarse levels first, laid out to be memory-mapped. A second open skips the clusterisation and the parsing.
 - Show the root levels at once, then load finer clusters in the order the view asks for them, under a GPU memory budget the app sets, dropping the least recently drawn when over it. Loading runs on worker threads; uploads go through `queue.write_buffer` into a few large pooled buffers, not a buffer per cluster.
 
+#### Streaming chunk levels (now, feature `lod`)
+
+- The scene widget draws a large mesh (131,072 triangles or more) at once as a preview: about 131,072 triangles clustered by `meshopt::simplify_sloppy` from an even spread of the mesh's triangles, so it takes the same time for any size.
+- A worker builds the levels meanwhile. They go to the GPU coarsest only: each chunk holds a prefix of its vertices and indices, from its finest resident level down.
+- Each frame, `stream` asks each chunk for the level twice its size on screen needs, and uploads finer levels, largest on screen first, under a `StreamBudget`: 768 MiB resident and 48 MiB a frame by default, a choice for an integrated laptop GPU that shares memory with the desktop. When the budget is full, detail beyond what the view needs goes from the chunks smallest on screen first. A chunk without the level it wants draws its finest resident one.
+
+`model_bench --stream 768`, after loading, on the same GPU at 1920×1080. "Shown" is the preview's build, upload and first frame, without the bench's wireframe copy (`barycentric_ms`). "Resident" is the most the GPU held, against every level uploaded at once:
+
+| Model | Shown | Levels built | Resident | All levels | Frame p50 / p95 |
+|---|---|---|---|---|---|
+| Lucy | 0.9 s | 17 s | 62 MiB | 2,139 MiB | 4.8 / 7.4 |
+| Generated terrain (`gen:100`) | 0.3 s | 28 s | 193 MiB | 8,048 MiB | 15.1 / 21.1 |
+
+Each refined to what its view needs within two frames of the levels arriving. The levels' build is what stands between the preview and full detail; the cache file above removes it on a second open.
+
 ### 5. Texture streaming
 
 - Read KTX2 with Basis Universal supercompression (`KHR_texture_basisu`) and transcode to what the adapter samples: BC7 on desktop, ASTC on phones and Apple, RGBA8 otherwise. That is 4 to 8 times less memory than RGBA8 and no decode on the main thread.
 - Upload the mip tail (64×64 and down) first, then finer mips as the screen needs them, picked from each material's on-screen size, under a residency budget. Textures that are not KTX2 (PNG, JPEG) are decoded off the main thread and mipmapped on the GPU; a cache can keep a transcoded copy.
+
+#### Mips streamed coarse to fine (now, `StreamedTexture`)
+
+- A `StreamedTexture` uploads its mips of 64 texels and fewer across at once. Each frame the caller notes how many pixels across it covers (`request`), and `stream_textures` refines one mip per texture and frame, largest on screen first, under a `TextureBudget`: 256 MiB resident and 16 MiB a frame by default. Textures no one requested drop back to the tail. A texture whose view changed is bound again.
+- Not yet wired into the materials, which a change to `GpuMaterial`'s texture slots does next.
 
 ## What is realistic
 

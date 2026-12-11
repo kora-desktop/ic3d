@@ -12,6 +12,8 @@
 //!   --no-cull         draw every chunk, in view or not
 //!   --lod             build levels of detail and draw each chunk at the
 //!                     level the view needs
+//!   --stream MIB      as a viewer opens a large model: a preview first, then
+//!                     levels streamed in under a budget of MIB MiB
 //! ```
 //!
 //! `<file>` may be `gen:N`: a generated terrain of N million triangles in 64
@@ -26,8 +28,8 @@ use ic3d::glam::{Mat3, Mat4, Vec3};
 use ic3d::model::{raster, Format, Model, ModelPart};
 use ic3d::wgpu;
 use ic3d::{
-    compose_shader, DirectionalLight, InstanceData, LodMesh, LodView, Mesh, MeshBuffer,
-    OrbitCamera, PipelineConfig, RenderPipeline3D, Scene, Vertex, BLINN_PHONG_WGSL,
+    compose_shader, stream, DirectionalLight, InstanceData, LodMesh, LodView, Mesh, MeshBuffer,
+    OrbitCamera, PipelineConfig, RenderPipeline3D, Scene, StreamBudget, Vertex, BLINN_PHONG_WGSL,
 };
 
 struct Args {
@@ -40,6 +42,7 @@ struct Args {
     zoom: f32,
     cull: bool,
     lod: bool,
+    stream: Option<u64>,
 }
 
 fn args() -> Args {
@@ -54,6 +57,7 @@ fn args() -> Args {
         zoom: 1.0,
         cull: true,
         lod: false,
+        stream: None,
     };
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -69,6 +73,7 @@ fn args() -> Args {
             "--zoom" => out.zoom = it.next().and_then(|v| v.parse().ok()).unwrap_or(1.0),
             "--no-cull" => out.cull = false,
             "--lod" => out.lod = true,
+            "--stream" => out.stream = it.next().and_then(|v| v.parse().ok()),
             _ => out.path = PathBuf::from(a),
         }
     }
@@ -150,6 +155,7 @@ fn main() {
         }
     };
     report.push(format!("\"load_ms\":{:.0}", ms(t.elapsed())));
+    let loaded = Instant::now();
     let stats = model.stats();
     report.push(format!(
         "\"vertices\":{},\"triangles\":{},\"parts\":{}",
@@ -174,6 +180,8 @@ fn main() {
         lods
     });
 
+    // Streaming starts from the shared mesh too.
+    let shared = args.stream.is_some().then(|| model.clone());
     // A viewer keeps a copy with barycentric UVs for its wireframe.
     let t = Instant::now();
     let model = model.with_barycentric_uv();
@@ -192,7 +200,14 @@ fn main() {
     report.push(format!("\"rss_ready_mib\":{:.0}", mib("VmRSS")));
 
     if args.gpu {
-        gpu_frames(&args, &model, lods.as_deref(), &mut report);
+        gpu_frames(
+            &args,
+            &model,
+            shared.as_ref(),
+            lods.as_deref(),
+            loaded,
+            &mut report,
+        );
     }
     report.push(format!("\"peak_rss_mib\":{:.0}", mib("VmHWM")));
     println!("{{{}}}", report.join(","));
@@ -249,7 +264,32 @@ fn terrain(millions: f64) -> Model {
     Model::new(Format::Obj, parts, Vec::new(), Vec::new(), Vec::new())
 }
 
-fn gpu_frames(args: &Args, model: &Model, lods: Option<&[LodMesh]>, report: &mut Vec<String>) {
+/// Previews of `model`'s parts, sharing about 131,072 triangles by size.
+fn previews(model: &Model) -> Vec<Mesh> {
+    let total: usize = model
+        .parts()
+        .iter()
+        .map(|p| p.mesh().triangle_count())
+        .sum();
+    model
+        .parts()
+        .iter()
+        .map(|p| {
+            let share = (1 << 17) * p.mesh().triangle_count() / total.max(1);
+            p.mesh().preview(share.max(64))
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_lines)]
+fn gpu_frames(
+    args: &Args,
+    model: &Model,
+    shared: Option<&Model>,
+    lods: Option<&[LodMesh]>,
+    loaded: Instant,
+    report: &mut Vec<String>,
+) {
     let Some((device, queue, adapter)) = device(args.adapter_limits) else {
         report.push("\"gpu\":\"no Vulkan adapter\"".into());
         return;
@@ -286,8 +326,17 @@ fn gpu_frames(args: &Args, model: &Model, lods: Option<&[LodMesh]>, report: &mut
 
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let t = Instant::now();
-    let meshes: Vec<MeshBuffer> = match lods {
+    let budget = args
+        .stream
+        .map(|mib| StreamBudget::new(mib << 20, 48 << 20));
+    let mut meshes: Vec<MeshBuffer> = match lods {
         Some(lods) => lods.iter().map(|l| l.upload(&device)).collect(),
+        None if budget.is_some() => {
+            let t = Instant::now();
+            let previews = previews(shared.unwrap_or(model));
+            report.push(format!("\"preview_ms\":{:.0}", ms(t.elapsed())));
+            previews.iter().map(|m| m.upload(&device)).collect()
+        }
         None => model
             .parts()
             .iter()
@@ -325,7 +374,25 @@ fn gpu_frames(args: &Args, model: &Model, lods: Option<&[LodMesh]>, report: &mut
     let mut drawn = Vec::new();
     let mut triangles = Vec::new();
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    for _ in 0..args.frames {
+    let mut resident_max = 0_u64;
+    let mut uploaded = 0_u64;
+    let mut refined_frame = None;
+    for index in 0..args.frames {
+        if index == 1 {
+            if let Some(budget) = &budget {
+                // A viewer builds these on a worker, drawing the preview meanwhile.
+                let t = Instant::now();
+                let source = shared.unwrap_or(model);
+                let lods: Vec<LodMesh> = source.parts().iter().map(|p| p.mesh().lod()).collect();
+                report.push(format!("\"lod_build_ms\":{:.0}", ms(t.elapsed())));
+                meshes = lods.iter().map(|l| l.upload_streaming(&device)).collect();
+                report.push(format!(
+                    "\"budget_mib\":{},\"coarse_shown_ms\":{:.0}",
+                    budget.resident_bytes() >> 20,
+                    ms(loaded.elapsed())
+                ));
+            }
+        }
         let t = Instant::now();
         // The per-frame work a viewer does: transforms, instances, uniforms.
         let transforms = model.part_transforms(None);
@@ -362,12 +429,21 @@ fn gpu_frames(args: &Args, model: &Model, lods: Option<&[LodMesh]>, report: &mut
         let view_projection = Mat4::from_cols_array_2d(&scene.uniforms.view_projection);
         #[allow(clippy::cast_precision_loss)]
         let lod_view = LodView::new(view_projection, eye, h as f32).cull(args.cull);
+        if let Some(budget) = &budget {
+            let models: Vec<Vec<Mat4>> = transforms.iter().map(|t| vec![*t]).collect();
+            let stats = stream(&device, &mut meshes, &models, &lod_view, budget);
+            resident_max = resident_max.max(stats.resident_bytes);
+            uploaded += stats.uploaded_bytes;
+            if index > 0 && stats.pending == 0 && refined_frame.is_none() {
+                refined_frame = Some(index);
+            }
+        }
         let mut casters = Vec::new();
         let mut draws = Vec::new();
         #[allow(clippy::cast_possible_truncation)]
         for (i, (m, t)) in meshes.iter().zip(&transforms).enumerate() {
             let range = i as u32..i as u32 + 1;
-            if lods.is_some() {
+            if lods.is_some() || budget.is_some() {
                 casters.extend(pipeline.draw_lod(m, range.clone(), &lod_view.cull(false), &[*t]));
                 draws.extend(pipeline.draw_lod(m, range, &lod_view, &[*t]));
                 continue;
@@ -392,6 +468,9 @@ fn gpu_frames(args: &Args, model: &Model, lods: Option<&[LodMesh]>, report: &mut
         queue.submit([encoder.finish()]);
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         frame.push(ms(t.elapsed()));
+        if index == 0 && budget.is_some() {
+            report.push(format!("\"first_display_ms\":{:.0}", ms(loaded.elapsed())));
+        }
         camera.orbit(step, 0.0);
     }
     if let Some(e) = pollster::block_on(scope.pop()) {
@@ -406,6 +485,14 @@ fn gpu_frames(args: &Args, model: &Model, lods: Option<&[LodMesh]>, report: &mut
     let mut cpu_sorted: Vec<f64> = cpu.iter().skip(1).copied().collect();
     cpu_sorted.sort_by(f64::total_cmp);
     report.push(format!("\"first_frame_ms\":{first:.1}"));
+    if budget.is_some() {
+        report.push(format!(
+            "\"resident_max_mib\":{},\"streamed_mib\":{},\"refined_frame\":{}",
+            resident_max >> 20,
+            uploaded >> 20,
+            refined_frame.map_or(-1, i64::from)
+        ));
+    }
     report.push(format!(
         "\"chunks_drawn_min\":{},\"chunks_drawn_max\":{}",
         drawn.iter().min().unwrap_or(&0),
