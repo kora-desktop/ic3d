@@ -34,6 +34,9 @@ To change the set, edit `conformance/sources.json`. Then run `python3 scripts/co
 | `EXT_mesh_gpu_instancing`, `KHR_node_visibility` | yes | - | - | - |
 | Transmission, volume, clearcoat, sheen, iridescence, anisotropy, specular, dispersion, spec-gloss | base colour only (listed) | - | - | - |
 | The file's cameras and lights | not used: the viewer frames and lights the model itself | - | - | - |
-| Draco, meshopt, KTX2 / Basis Universal | refused with "it uses …, which this viewer can't show yet" | - | - | - |
+| Draco (`KHR_draco_mesh_compression`) | yes, with `draco-core` (Rust) | - | - | - |
+| meshopt (`EXT_` and `KHR_meshopt_compression`, all filters) | yes, with `meshopt` (the reference C++ decoder, built by `cc`) | - | - | - |
+| KTX2 / Basis Universal (`KHR_texture_basisu`, ETC1S and UASTC) | yes, with `basis_transcoder` (the reference C++ transcoder, built by `cc`) | - | - | - |
+| Any other required extension | refused with "it uses …, which this viewer can't show yet" | - | - | - |
 
 Occlusion and metallic-roughness textures are read by no drawer yet.

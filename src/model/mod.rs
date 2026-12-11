@@ -12,6 +12,7 @@ mod accessor;
 mod animation;
 mod base64;
 mod bounds;
+mod compressed;
 mod error;
 mod format;
 mod gltf;

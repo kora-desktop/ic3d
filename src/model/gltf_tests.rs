@@ -41,14 +41,22 @@ fn strips_and_fans_become_triangles() {
 }
 
 #[test]
-fn a_file_needing_draco_says_so() {
-    let json = r#"{"asset":{"version":"2.0"},"extensionsUsed":["KHR_draco_mesh_compression"],"extensionsRequired":["KHR_draco_mesh_compression"]}"#;
+fn a_file_needing_an_unknown_extension_says_so() {
+    let json = r#"{"asset":{"version":"2.0"},"extensionsUsed":["EXT_future"],"extensionsRequired":["EXT_future"]}"#;
     let error = Model::from_bytes(json.as_bytes(), Format::Gltf, None).unwrap_err();
-    assert_eq!(
-        error,
-        LoadError::Unsupported("Draco mesh compression".into())
-    );
+    assert_eq!(error, LoadError::Unsupported("EXT_future".into()));
     assert!(error.to_string().contains("can't show yet"));
+}
+
+#[test]
+fn a_damaged_draco_mesh_is_an_error_not_a_crash() {
+    let json = r#"{"asset":{"version":"2.0"},"extensionsUsed":["KHR_draco_mesh_compression"],"extensionsRequired":["KHR_draco_mesh_compression"],
+      "buffers":[{"uri":"data:application/octet-stream;base64,AAAAAAAAAAA=","byteLength":8}],"bufferViews":[{"buffer":0,"byteLength":8}],
+      "accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,1]}],
+      "meshes":[{"primitives":[{"attributes":{"POSITION":0},"extensions":{"KHR_draco_mesh_compression":{"bufferView":0,"attributes":{"POSITION":0}}}}]}],
+      "nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}]}"#;
+    let error = Model::from_bytes(json.as_bytes(), Format::Gltf, None).unwrap_err();
+    assert!(error.to_string().contains("Draco"), "{error}");
 }
 
 #[test]
