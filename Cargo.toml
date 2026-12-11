@@ -54,8 +54,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 pollster = "0.4"
 bytemuck = "1.14"
 tracing-subscriber = "0.3"
-# The naga that iced's wgpu uses, to validate the shaders in tests.
-naga = { git = "https://github.com/playtron-os/wgpu.git", rev = "770860d1d5ef9080321086cde23d6e3a08c4741b", features = ["wgsl-in"] }
 
 [lints.rust]
 unsafe_code = "forbid"

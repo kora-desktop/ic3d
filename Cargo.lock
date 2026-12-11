@@ -1105,7 +1105,6 @@ dependencies = [
  "iced",
  "image",
  "meshopt",
- "naga",
  "parking_lot",
  "ply-rs-bw",
  "pollster",

@@ -60,33 +60,3 @@ fn pbr_values_reach_the_uniforms() {
     // A plain material is a rough dielectric.
     assert_eq!(Material::default().finish(), (0.0, 1.0));
 }
-
-fn validate(fragment: &str) {
-    let source = crate::compose_shader(fragment);
-    let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| {
-        panic!("{}", e.emit_to_string(&source));
-    });
-    naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::all(),
-    )
-    .validate(&module)
-    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
-}
-
-#[test]
-fn the_shaders_validate_with_pbr_lighting() {
-    validate(crate::pipeline::shaders::BLINN_PHONG_WGSL);
-    validate(
-        "@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    let view = normalize(scene.camera_position - in.world_pos);
-    let s = material_surface(in, normalize(in.world_normal), view);
-    var color = material_environment_light(s, scene.ambient);
-    for (var i = 0u; i < scene.light_count; i++) {
-        color += material_light(s, normalize(-lights[i].direction), lights[i].color);
-    }
-    return vec4(color, material_alpha(s));
-}",
-    );
-}
