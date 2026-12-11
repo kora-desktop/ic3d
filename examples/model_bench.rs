@@ -1,0 +1,324 @@
+//! Measure a model file the way a viewer uses it: load time, memory, the CPU
+//! still, and frame times while orbiting, drawn offscreen on a headless device.
+//!
+//! ```text
+//! cargo run --release --features model --example model_bench -- <file> [options]
+//!   --frames N        frames to orbit (default 120)
+//!   --size WxH        offscreen size (default 1920x1080)
+//!   --no-still        skip the CPU still
+//!   --no-gpu          skip the GPU frames
+//!   --adapter-limits  ask for the adapter's limits, not wgpu's defaults
+//!   --zoom F          start closer (F < 1) than the framed view
+//!   --no-cull         draw every chunk, in view or not
+//! ```
+//!
+//! Prints one JSON line. Linux only for the memory figures (`/proc/self/status`).
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use ic3d::glam::{Mat3, Mat4, Vec3};
+use ic3d::model::{raster, Model};
+use ic3d::wgpu;
+use ic3d::{
+    compose_shader, DirectionalLight, InstanceData, MeshBuffer, OrbitCamera, PipelineConfig,
+    RenderPipeline3D, Scene, BLINN_PHONG_WGSL,
+};
+
+struct Args {
+    path: PathBuf,
+    frames: u32,
+    size: (u32, u32),
+    still: bool,
+    gpu: bool,
+    adapter_limits: bool,
+    zoom: f32,
+    cull: bool,
+}
+
+fn args() -> Args {
+    let mut it = std::env::args().skip(1);
+    let mut out = Args {
+        path: PathBuf::new(),
+        frames: 120,
+        size: (1920, 1080),
+        still: true,
+        gpu: true,
+        adapter_limits: false,
+        zoom: 1.0,
+        cull: true,
+    };
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--frames" => out.frames = it.next().and_then(|v| v.parse().ok()).unwrap_or(120),
+            "--size" => {
+                let v = it.next().unwrap_or_default();
+                let (w, h) = v.split_once('x').unwrap_or(("1920", "1080"));
+                out.size = (w.parse().unwrap_or(1920), h.parse().unwrap_or(1080));
+            }
+            "--no-still" => out.still = false,
+            "--no-gpu" => out.gpu = false,
+            "--adapter-limits" => out.adapter_limits = true,
+            "--zoom" => out.zoom = it.next().and_then(|v| v.parse().ok()).unwrap_or(1.0),
+            "--no-cull" => out.cull = false,
+            _ => out.path = PathBuf::from(a),
+        }
+    }
+    out
+}
+
+/// A field of `/proc/self/status` in MiB: `VmRSS` now, `VmHWM` the peak.
+fn mib(field: &str) -> f64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    status
+        .lines()
+        .find(|l| l.starts_with(field))
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|kb| kb.parse::<f64>().ok())
+        .map_or(0.0, |kb| kb / 1024.0)
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let i = ((sorted.len() - 1) as f64 * p).round() as usize;
+    sorted[i]
+}
+
+fn device(adapter_limits: bool) -> Option<(wgpu::Device, wgpu::Queue, String)> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+        apply_limit_buckets: false,
+    }))
+    .ok()?;
+    let name = adapter.get_info().name;
+    // A window's device asks for wgpu's default limits, as iced does.
+    let required_limits = if adapter_limits {
+        adapter.limits()
+    } else {
+        wgpu::Limits::default().using_resolution(adapter.limits())
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("model_bench"),
+        required_limits,
+        ..Default::default()
+    }))
+    .ok()?;
+    Some((device, queue, name))
+}
+
+#[allow(clippy::too_many_lines)]
+fn main() {
+    let args = args();
+    let mut report = vec![format!("\"file\":{:?}", args.path.display().to_string())];
+
+    let t = Instant::now();
+    let model = match Model::load(&args.path) {
+        Ok(m) => m,
+        Err(e) => {
+            println!("{{{},\"error\":{:?}}}", report.join(","), e.to_string());
+            return;
+        }
+    };
+    report.push(format!("\"load_ms\":{:.0}", ms(t.elapsed())));
+    let stats = model.stats();
+    report.push(format!(
+        "\"vertices\":{},\"triangles\":{},\"parts\":{}",
+        stats.vertices,
+        stats.triangles,
+        model.parts().len()
+    ));
+    report.push(format!("\"rss_after_load_mib\":{:.0}", mib("VmRSS")));
+
+    // A viewer keeps a copy with barycentric UVs for its wireframe.
+    let t = Instant::now();
+    let model = model.with_barycentric_uv();
+    report.push(format!("\"barycentric_ms\":{:.0}", ms(t.elapsed())));
+
+    if args.still {
+        let options = raster::RasterOptions {
+            width: 1280,
+            height: 800,
+            ..raster::RasterOptions::default()
+        };
+        let t = Instant::now();
+        let _ = raster::thumbnail(&model, &options);
+        report.push(format!("\"still_ms\":{:.0}", ms(t.elapsed())));
+    }
+    report.push(format!("\"rss_ready_mib\":{:.0}", mib("VmRSS")));
+
+    if args.gpu {
+        gpu_frames(&args, &model, &mut report);
+    }
+    report.push(format!("\"peak_rss_mib\":{:.0}", mib("VmHWM")));
+    println!("{{{}}}", report.join(","));
+}
+
+fn gpu_frames(args: &Args, model: &Model, report: &mut Vec<String>) {
+    let Some((device, queue, adapter)) = device(args.adapter_limits) else {
+        report.push("\"gpu\":\"no Vulkan adapter\"".into());
+        return;
+    };
+    report.push(format!("\"adapter\":{adapter:?}"));
+    report.push(format!(
+        "\"max_buffer_mib\":{}",
+        device.limits().max_buffer_size >> 20
+    ));
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let (w, h) = args.size;
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("model_bench target"),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut pipeline = RenderPipeline3D::new(
+        &device,
+        format,
+        &compose_shader(BLINN_PHONG_WGSL),
+        PipelineConfig::default(),
+    );
+
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let t = Instant::now();
+    let meshes: Vec<MeshBuffer> = model
+        .parts()
+        .iter()
+        .map(|p| p.mesh().upload(&device))
+        .collect();
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let upload = t.elapsed();
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        let first = e.to_string().lines().next().unwrap_or_default().to_string();
+        report.push(format!("\"gpu_error\":{first:?}"));
+        return;
+    }
+    let bytes: u64 = model
+        .parts()
+        .iter()
+        .map(|p| std::mem::size_of_val(p.mesh().vertices()) as u64)
+        .sum();
+    report.push(format!("\"upload_ms\":{:.0}", ms(upload)));
+    report.push(format!(
+        "\"chunks\":{}",
+        meshes.iter().map(MeshBuffer::chunk_count).sum::<usize>()
+    ));
+    report.push(format!("\"gpu_geometry_mib\":{}", bytes >> 20));
+
+    let bounds = model.bounds();
+    let mut camera = OrbitCamera::new().framing(bounds.center(), bounds.radius());
+    camera.zoom(args.zoom);
+    #[allow(clippy::cast_precision_loss)]
+    let aspect = w as f32 / h as f32;
+    #[allow(clippy::cast_precision_loss)]
+    let step = std::f32::consts::TAU / args.frames.max(1) as f32;
+    let mut cpu = Vec::new();
+    let mut frame = Vec::new();
+    let mut drawn = Vec::new();
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    for _ in 0..args.frames {
+        let t = Instant::now();
+        // The per-frame work a viewer does: transforms, instances, uniforms.
+        let transforms = model.part_transforms(None);
+        let instances: Vec<InstanceData> = model
+            .parts()
+            .iter()
+            .zip(&transforms)
+            .map(|(part, m)| InstanceData {
+                model: m.to_cols_array_2d(),
+                normal_mat: Mat3::from_mat4(*m).inverse().transpose().to_cols_array_2d(),
+                _pad: [0.0; 3],
+                material: model.material_of(part).to_instance_material(),
+            })
+            .collect();
+        let eye = camera.eye();
+        let forward = (camera.target() - eye).normalize_or_zero();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let radius = bounds.radius().max(1e-3);
+        let sun = DirectionalLight::new(
+            (forward - right * 0.5 - Vec3::Y * 0.8).normalize_or_zero(),
+            bounds.center(),
+            radius * 2.0,
+            radius * 6.0,
+        );
+        #[allow(clippy::cast_precision_loss)]
+        let scene = Scene::new(&camera.camera(aspect))
+            .light(&sun)
+            .ambient(0.3)
+            .screen_size(w as f32, h as f32)
+            .build();
+        pipeline.prepare_scene(&device, &queue, (w, h), &scene, &instances);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        // As the scene widget does: every chunk casts shadows, chunks in view draw.
+        let view_projection = Mat4::from_cols_array_2d(&scene.uniforms.view_projection);
+        let mut casters = Vec::new();
+        let mut draws = Vec::new();
+        #[allow(clippy::cast_possible_truncation)]
+        for (i, (m, t)) in meshes.iter().zip(&transforms).enumerate() {
+            let range = i as u32..i as u32 + 1;
+            casters.extend(pipeline.draw_all(m, range.clone()));
+            if args.cull {
+                draws.extend(pipeline.draw_visible(m, range, view_projection, &[*t]));
+            } else {
+                draws.extend(pipeline.draw_all(m, range));
+            }
+        }
+        drawn.push(draws.len());
+        pipeline.render_with_casters(&mut encoder, &view, (0, 0, w, h), &casters, &draws, None);
+        drop((casters, draws));
+        cpu.push(ms(t.elapsed()));
+        queue.submit([encoder.finish()]);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        frame.push(ms(t.elapsed()));
+        camera.orbit(step, 0.0);
+    }
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        let first = e.to_string().lines().next().unwrap_or_default().to_string();
+        report.push(format!("\"gpu_error\":{first:?}"));
+        return;
+    }
+    // The first frame builds pipelines and shadow maps; leave it out.
+    let first = frame.first().copied().unwrap_or(0.0);
+    let mut sorted: Vec<f64> = frame.iter().skip(1).copied().collect();
+    sorted.sort_by(f64::total_cmp);
+    let mut cpu_sorted: Vec<f64> = cpu.iter().skip(1).copied().collect();
+    cpu_sorted.sort_by(f64::total_cmp);
+    report.push(format!("\"first_frame_ms\":{first:.1}"));
+    report.push(format!(
+        "\"chunks_drawn_min\":{},\"chunks_drawn_max\":{}",
+        drawn.iter().min().unwrap_or(&0),
+        drawn.iter().max().unwrap_or(&0)
+    ));
+    report.push(format!(
+        "\"frame_ms_p50\":{:.2},\"frame_ms_p95\":{:.2},\"cpu_ms_p50\":{:.2}",
+        percentile(&sorted, 0.5),
+        percentile(&sorted, 0.95),
+        percentile(&cpu_sorted, 0.5)
+    ));
+}

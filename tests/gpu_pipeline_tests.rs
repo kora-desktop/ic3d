@@ -177,3 +177,93 @@ fn warmup_with_custom_uniforms() {
     let cube = Mesh::cube(1.0).upload(&device);
     pipeline.warmup(&device, &queue, &[cube.buffer()], Some(custom.bind_group()));
 }
+
+/// An indexed strip of `triangles` triangles along x, sharing edges.
+fn strip(triangles: u32) -> Mesh {
+    let vertices = (0..triangles + 2)
+        .map(|i| ic3d::Vertex {
+            pos: [i as f32 * 0.001, (i % 2) as f32 * 0.001, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 0.0],
+        })
+        .collect();
+    let indices = (0..triangles).flat_map(|t| [t, t + 1, t + 2]).collect();
+    Mesh::indexed(vertices, indices, "strip")
+}
+
+#[test]
+fn large_mesh_uploads_in_chunks() {
+    let (device, queue) = gpu_helper::gpu();
+    let shader = default_shader();
+    let mut pipeline = RenderPipeline3D::new(&device, output_format(), &shader, ci_config());
+    let per_chunk = ic3d::MeshBuffer::CHUNK_TRIANGLES as u32;
+    let mesh = strip(per_chunk + 10).upload(&device);
+    assert_eq!(mesh.chunk_count(), 2);
+
+    let draws = pipeline.draw_all(&mesh, 0..1);
+    assert_eq!(draws.len(), 2);
+    assert!(draws.iter().all(|d| d.index_buffer.is_some()));
+    assert_eq!(draws[0].vertex_count, per_chunk * 3);
+    assert_eq!(draws[1].vertex_count, 30);
+    drop(draws);
+
+    let scene = Scene::new(&OrthographicCamera::new()).build();
+    let instance = Transform::default().to_instance([1.0, 0.5, 0.5, 1.0]);
+    pipeline.prepare_scene(&device, &queue, (64, 64), &scene, &[instance]);
+    let target_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("test target"),
+        size: wgpu::Extent3d {
+            width: 64,
+            height: 64,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: output_format(),
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("test encoder"),
+    });
+    let view_projection = ic3d::glam::Mat4::from_cols_array_2d(&scene.uniforms.view_projection);
+    let casters = pipeline.draw_all(&mesh, 0..1);
+    let visible =
+        pipeline.draw_visible(&mesh, 0..1, view_projection, &[ic3d::glam::Mat4::IDENTITY]);
+    pipeline.render_with_casters(
+        &mut encoder,
+        &target_view,
+        (0, 0, 64, 64),
+        &casters,
+        &visible,
+        None,
+    );
+    queue.submit(std::iter::once(encoder.finish()));
+    assert!(pollster::block_on(scope.pop()).is_none());
+}
+
+#[test]
+fn chunks_out_of_view_are_skipped() {
+    let (device, _queue) = gpu_helper::gpu();
+    let shader = default_shader();
+    let pipeline = RenderPipeline3D::new(&device, output_format(), &shader, ci_config());
+    let mesh = strip(ic3d::MeshBuffer::CHUNK_TRIANGLES as u32 + 10).upload(&device);
+    let scene = Scene::new(&OrthographicCamera::new()).build();
+    let view_projection = ic3d::glam::Mat4::from_cols_array_2d(&scene.uniforms.view_projection);
+    let far_away = ic3d::glam::Mat4::from_translation(ic3d::glam::Vec3::new(1.0e6, 0.0, 0.0));
+    assert!(pipeline
+        .draw_visible(&mesh, 0..1, view_projection, &[far_away])
+        .is_empty());
+    // A mesh of one chunk is always drawn.
+    let cube = Mesh::cube(1.0).upload(&device);
+    assert_eq!(
+        pipeline
+            .draw_visible(&cube, 0..1, view_projection, &[far_away])
+            .len(),
+        1
+    );
+}

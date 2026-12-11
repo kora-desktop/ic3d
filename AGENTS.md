@@ -17,7 +17,7 @@ go-task example EXAMPLE=showcase  # run an example, built with the debug feature
 go-task test:crates-io            # test the crates.io build and dry-run its publish
 ```
 
-Examples: `showcase`, `showcase_advanced` (needs `debug`; keys 1 to 6 switch debug shaders), `gizmo`, `gizmo_manual_draggable`, `gizmo_manual_interactive`, `crystal` and `transparent`.
+Examples: `showcase`, `showcase_advanced` (needs `debug`; keys 1 to 6 switch debug shaders), `gizmo`, `gizmo_manual_draggable`, `gizmo_manual_interactive`, `crystal`, `transparent` and `model_bench` (feature `model`: load time, memory and frame times for a model file, headless).
 
 ## Layout
 
@@ -52,6 +52,7 @@ Examples: `showcase`, `showcase_advanced` (needs `debug`; keys 1 to 6 switch deb
 - Before changing the pipeline, a bind group, a GPU type or a WGSL prelude, read `docs/architecture.md`.
 - Before adding a type or its tests, read `docs/testing.md`.
 - Before changing the API apps call (pipeline, `scene_3d`, `SceneGraph`, `Scene3DProgram`), read `docs/consumer-api.md`.
+- Before changing how meshes are stored, uploaded or drawn, or how textures are read, read `docs/performance.md`.
 
 ## Gotchas
 

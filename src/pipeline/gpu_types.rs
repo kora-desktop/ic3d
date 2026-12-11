@@ -6,7 +6,7 @@ use iced::wgpu;
 // ──────────────────── Vertex ────────────────────
 
 /// Per-vertex data: position + normal + UV.
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct Vertex {
     pub pos: [f32; 3],

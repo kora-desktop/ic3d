@@ -1,6 +1,7 @@
 //! Mesh data, primitive geometry builders, and SVG path parsing.
 
 mod arrow;
+pub(crate) mod chunk;
 mod cone;
 mod cube;
 mod cylinder;
@@ -14,13 +15,15 @@ use crate::pipeline::gpu_types::Vertex;
 use iced::wgpu;
 use std::sync::Arc;
 
-/// A CPU-side mesh: a named list of vertices (triangle list topology).
+/// A CPU-side mesh: a named list of vertices (triangle list topology),
+/// optionally with an index list that names each triangle's three corners.
 ///
 /// The vertices are shared, so a clone is cheap: a scene can hand the same
 /// large mesh to every frame without copying it.
 #[derive(Debug, Clone)]
 pub struct Mesh {
     vertices: Arc<[Vertex]>,
+    indices: Option<Arc<[u32]>>,
     label: String,
     fingerprint: u64,
 }
@@ -29,9 +32,34 @@ impl Mesh {
     /// Create a mesh from pre-built vertices.
     #[must_use]
     pub fn custom(vertices: Vec<Vertex>, label: impl Into<String>) -> Self {
-        let fingerprint = fingerprint(&vertices);
+        let fingerprint = fingerprint(&vertices, &[]);
         Self {
             vertices: vertices.into(),
+            indices: None,
+            label: label.into(),
+            fingerprint,
+        }
+    }
+
+    /// Create a mesh whose triangles are `indices` into `vertices`, three per
+    /// triangle, so corners shared by several triangles are stored once. A
+    /// triangle naming a vertex past the end is dropped.
+    #[must_use]
+    pub fn indexed(vertices: Vec<Vertex>, mut indices: Vec<u32>, label: impl Into<String>) -> Self {
+        let count = vertices.len();
+        let fits = |i: &u32| (*i as usize) < count;
+        if !indices.len().is_multiple_of(3) || !indices.iter().all(fits) {
+            indices = indices
+                .chunks_exact(3)
+                .filter(|tri| tri.iter().all(fits))
+                .flatten()
+                .copied()
+                .collect();
+        }
+        let fingerprint = fingerprint(&vertices, &indices);
+        Self {
+            vertices: vertices.into(),
+            indices: Some(indices.into()),
             label: label.into(),
             fingerprint,
         }
@@ -48,25 +76,59 @@ impl Mesh {
 
     /// A copy whose UVs are each triangle corner's barycentric coordinate,
     /// `(1, 0)`, `(0, 1)` and `(0, 0)`, for a fragment shader that draws edges.
+    ///
+    /// Corners can no longer be shared, so an indexed mesh comes back without
+    /// indices, three vertices per triangle.
     #[must_use]
     pub fn with_barycentric_uv(&self) -> Self {
         const CORNERS: [[f32; 2]; 3] = [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]];
         let vertices = self
-            .vertices
-            .iter()
-            .enumerate()
-            .map(|(i, v)| Vertex {
-                uv: CORNERS[i % 3],
-                ..*v
+            .triangles()
+            .flat_map(|tri| {
+                let mut i = 0;
+                tri.map(|v| {
+                    i += 1;
+                    Vertex {
+                        uv: CORNERS[i - 1],
+                        ..v
+                    }
+                })
             })
             .collect();
         Self::custom(vertices, self.label.clone())
     }
 
-    /// Number of vertices (= triangle count × 3 for triangle lists).
+    /// Number of vertices stored. Without indices that is three per triangle.
     #[must_use]
     pub fn vertex_count(&self) -> u32 {
         self.vertices.len() as u32
+    }
+
+    /// Number of triangles drawn.
+    #[must_use]
+    pub fn triangle_count(&self) -> usize {
+        self.indices
+            .as_ref()
+            .map_or(self.vertices.len(), |i| i.len())
+            / 3
+    }
+
+    /// The index list, three per triangle, when the mesh has one.
+    #[must_use]
+    pub fn indices(&self) -> Option<&[u32]> {
+        self.indices.as_deref()
+    }
+
+    /// Every triangle's three corners, in draw order.
+    pub fn triangles(&self) -> impl Iterator<Item = [Vertex; 3]> + '_ {
+        let count = self.triangle_count();
+        (0..count).map(move |t| {
+            let corner = |c: usize| match &self.indices {
+                Some(indices) => self.vertices[indices[t * 3 + c] as usize],
+                None => self.vertices[t * 3 + c],
+            };
+            [corner(0), corner(1), corner(2)]
+        })
     }
 
     /// Vertex data.
@@ -81,7 +143,8 @@ impl Mesh {
         &self.label
     }
 
-    /// Upload vertices to a GPU buffer.
+    /// Upload the vertex list to one GPU buffer. A mesh bigger than the
+    /// device's buffer limit fails here; [`Self::upload`] splits it instead.
     #[must_use]
     pub fn to_buffer(&self, device: &wgpu::Device) -> wgpu::Buffer {
         use wgpu::util::DeviceExt;
@@ -95,12 +158,19 @@ impl Mesh {
     /// Upload this mesh to the GPU, producing a [`MeshBuffer`] that tracks
     /// the vertex count automatically.
     ///
-    /// Use with [`RenderPipeline3D::draw()`](crate::RenderPipeline3D::draw)
-    /// for the simplest rendering path.
+    /// A large mesh is split into chunks of at most
+    /// [`MeshBuffer::CHUNK_TRIANGLES`] triangles, each in buffers under the
+    /// device's size limit, so any size uploads and off-screen chunks can be
+    /// skipped. Use with [`RenderPipeline3D::draw_all()`](crate::RenderPipeline3D::draw_all).
     #[must_use]
     pub fn upload(&self, device: &wgpu::Device) -> MeshBuffer {
+        let per_chunk = chunk::triangles_per_chunk(device.limits().max_buffer_size);
+        let mut chunks = Vec::new();
+        chunk::split(self, per_chunk, |piece| {
+            chunks.push(chunk::GpuChunk::upload(device, &self.label, &piece));
+        });
         MeshBuffer {
-            buffer: self.to_buffer(device),
+            chunks,
             vertex_count: self.vertex_count(),
             fingerprint: self.fingerprint,
         }
@@ -118,11 +188,19 @@ impl Mesh {
             v.pos[1] = -v.pos[1];
             v.normal[1] = -v.normal[1];
         }
+        let label = format!("{} (mirror_y)", self.label);
         // Reverse winding order for each triangle
+        if let Some(indices) = &self.indices {
+            let mut indices = indices.to_vec();
+            for tri in indices.chunks_exact_mut(3) {
+                tri.swap(1, 2);
+            }
+            return Self::indexed(verts, indices, label);
+        }
         for tri in verts.chunks_exact_mut(3) {
             tri.swap(1, 2);
         }
-        Self::custom(verts, format!("{} (mirror_y)", self.label))
+        Self::custom(verts, label)
     }
 }
 
@@ -415,14 +493,19 @@ impl MeshBuilder {
     }
 }
 
-/// Mix the vertex count and up to 16 evenly spaced vertices into one key.
-fn fingerprint(vertices: &[Vertex]) -> u64 {
+/// Mix the counts and up to 16 evenly spaced vertices and indices into one key.
+fn fingerprint(vertices: &[Vertex], indices: &[u32]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     vertices.len().hash(&mut hasher);
+    indices.len().hash(&mut hasher);
     let step = (vertices.len() / 16).max(1);
     for v in vertices.iter().step_by(step).take(16) {
         bytemuck::bytes_of(v).hash(&mut hasher);
+    }
+    let step = (indices.len() / 16).max(1);
+    for i in indices.iter().step_by(step).take(16) {
+        i.hash(&mut hasher);
     }
     hasher.finish()
 }
@@ -454,16 +537,31 @@ fn face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
 /// pipeline.draw(&cube, 0..instance_count)
 /// ```
 pub struct MeshBuffer {
-    buffer: wgpu::Buffer,
+    chunks: Vec<chunk::GpuChunk>,
     vertex_count: u32,
     fingerprint: u64,
 }
 
 impl MeshBuffer {
-    /// The underlying GPU vertex buffer.
+    /// The most triangles one chunk holds: small enough to skip the parts of
+    /// a large model that are off screen, large enough to keep draws few.
+    pub const CHUNK_TRIANGLES: usize = chunk::CHUNK_TRIANGLES;
+
+    /// The first chunk's GPU vertex buffer: the whole mesh unless it has
+    /// more than one chunk ([`Self::chunk_count`]).
     #[must_use]
     pub fn buffer(&self) -> &wgpu::Buffer {
-        &self.buffer
+        self.chunks[0].vertices()
+    }
+
+    /// How many chunks the mesh was split into.
+    #[must_use]
+    pub fn chunk_count(&self) -> usize {
+        self.chunks.len()
+    }
+
+    pub(crate) fn chunks(&self) -> &[chunk::GpuChunk] {
+        &self.chunks
     }
 
     /// Number of vertices in this mesh.

@@ -6,6 +6,7 @@
 //! - [`hash`] — deterministic spatial hashing
 //! - [`screen`] — world-to-screen projection, hit testing, constant-size scaling
 //! - [`curve`] — Bézier flattening, 2D distance
+//! - [`frustum`] — whether a box is outside the view
 //!
 //! All functions are re-exported at the `math` level for convenience:
 //! ```rust,ignore
@@ -17,6 +18,7 @@
 pub mod curve;
 pub mod distance;
 pub mod easing;
+pub mod frustum;
 pub mod hash;
 pub mod hex_grid;
 pub mod interp;
@@ -27,6 +29,7 @@ pub mod screen;
 pub use curve::*;
 pub use distance::*;
 pub use easing::*;
+pub use frustum::*;
 pub use hash::*;
 pub use hex_grid::*;
 pub use interp::*;
