@@ -89,6 +89,20 @@ impl ModelImage {
     /// (alpha is linear).
     #[must_use]
     pub fn sample(&self, uv: [f32; 2], wrap: [Wrap; 2]) -> [f32; 4] {
+        self.filtered(uv, wrap, |v| f32::from(v) / 255.0)
+    }
+
+    /// The bilinear colour at `uv` in linear RGB, each texel converted from
+    /// sRGB before they are blended, as a GPU's sRGB texture does (alpha is
+    /// linear already).
+    #[must_use]
+    pub fn sample_linear(&self, uv: [f32; 2], wrap: [Wrap; 2]) -> [f32; 4] {
+        let alpha = self.sample(uv, wrap)[3];
+        let [r, g, b, _] = self.filtered(uv, wrap, |v| srgb_to_linear(f32::from(v) / 255.0));
+        [r, g, b, alpha]
+    }
+
+    fn filtered(&self, uv: [f32; 2], wrap: [Wrap; 2], texel: impl Fn(u8) -> f32) -> [f32; 4] {
         #[allow(clippy::cast_precision_loss)]
         let (w, h) = (self.width as f32, self.height as f32);
         let x = uv[0] * w - 0.5;
@@ -108,7 +122,7 @@ impl ModelImage {
             let py = wrapped(y0 + dy, self.height, wrap[1]);
             let i = (py * self.width as usize + px) * 4;
             for (o, &v) in out.iter_mut().zip(&self.rgba[i..i + 4]) {
-                *o += f32::from(v) / 255.0 * weight;
+                *o += texel(v) * weight;
             }
         }
         out

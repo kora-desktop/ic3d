@@ -68,6 +68,11 @@ pub struct RenderPipeline3D {
     main_pipeline: wgpu::RenderPipeline,
     // The same without back-face culling, for double-sided materials
     double_sided_pipeline: wgpu::RenderPipeline,
+    // Blended materials, one- and two-sided: premultiplied, no depth write
+    blend_pipelines: [wgpu::RenderPipeline; 2],
+    // With a shader's `fs_through`: blended materials first multiply what
+    // is behind them, then add their light
+    through_pipelines: Option<[wgpu::RenderPipeline; 2]>,
     material_layout: wgpu::BindGroupLayout,
     // White, made in the first prepare() (it needs the queue)
     default_material: Option<GpuMaterial>,
@@ -236,7 +241,46 @@ impl RenderPipeline3D {
             source: wgpu::ShaderSource::Wgsl(main_shader_wgsl.into()),
         });
 
-        let make_main = |label: &str, cull_mode: Option<wgpu::Face>| {
+        let has_through = main_shader_wgsl.contains("fn fs_through(");
+        let make_main = |label: &str, cull_mode: Option<wgpu::Face>, blended: bool, entry: &str| {
+            let blend = if entry == "fs_through" {
+                wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::Zero,
+                        dst_factor: wgpu::BlendFactor::Src,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::Zero,
+                        dst_factor: wgpu::BlendFactor::One,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                }
+            } else if blended && has_through {
+                wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::One,
+                        dst_factor: wgpu::BlendFactor::One,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent::OVER,
+                }
+            } else if blended {
+                wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
+            } else {
+                wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::SrcAlpha,
+                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::One,
+                        dst_factor: wgpu::BlendFactor::One,
+                        operation: wgpu::BlendOperation::Max,
+                    },
+                }
+            };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
@@ -260,7 +304,7 @@ impl RenderPipeline3D {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(true),
+                    depth_write_enabled: Some(!blended),
                     depth_compare: Some(wgpu::CompareFunction::Less),
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
@@ -272,21 +316,10 @@ impl RenderPipeline3D {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &main_shader,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(entry),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: output_format,
-                        blend: Some(wgpu::BlendState {
-                            color: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::SrcAlpha,
-                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                            alpha: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::One,
-                                dst_factor: wgpu::BlendFactor::One,
-                                operation: wgpu::BlendOperation::Max,
-                            },
-                        }),
+                        blend: Some(blend),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -295,8 +328,38 @@ impl RenderPipeline3D {
                 cache: None,
             })
         };
-        let main_pipeline = make_main("ic3d main pipeline", Some(wgpu::Face::Back));
-        let double_sided_pipeline = make_main("ic3d double-sided pipeline", None);
+        let main_pipeline = make_main(
+            "ic3d main pipeline",
+            Some(wgpu::Face::Back),
+            false,
+            "fs_main",
+        );
+        let double_sided_pipeline = make_main("ic3d double-sided pipeline", None, false, "fs_main");
+        let blend_pipelines = [
+            make_main(
+                "ic3d blend pipeline",
+                Some(wgpu::Face::Back),
+                true,
+                "fs_main",
+            ),
+            make_main("ic3d double-sided blend pipeline", None, true, "fs_main"),
+        ];
+        let through_pipelines = has_through.then(|| {
+            [
+                make_main(
+                    "ic3d through pipeline",
+                    Some(wgpu::Face::Back),
+                    true,
+                    "fs_through",
+                ),
+                make_main(
+                    "ic3d double-sided through pipeline",
+                    None,
+                    true,
+                    "fs_through",
+                ),
+            ]
+        });
 
         // Overlay pipeline — flat (unlit) shader, depth always passes (no depth write).
         // Used for gizmos, grid lines, and other helpers that render on top of geometry.
@@ -391,6 +454,8 @@ impl RenderPipeline3D {
         Self {
             main_pipeline,
             double_sided_pipeline,
+            blend_pipelines,
+            through_pipelines,
             material_layout,
             default_material: None,
             white_colors,
@@ -785,18 +850,34 @@ impl RenderPipeline3D {
                 .default_material
                 .as_ref()
                 .expect("ic3d: prepare() before render()");
-            let mut double_sided = false;
+            let mut state = (false, false);
             let mut bound: Option<&GpuMaterial> = None;
             for draw in draws {
                 let material = draw.material.unwrap_or(default);
                 let changed = !bound.is_some_and(|b| std::ptr::eq(b, material));
                 bound = Some(material);
-                if material.double_sided() != double_sided {
-                    double_sided = material.double_sided();
-                    pass.set_pipeline(if double_sided {
-                        &self.double_sided_pipeline
-                    } else {
-                        &self.main_pipeline
+                let wanted = (material.double_sided(), material.blend());
+                if let (Some(through), true) = (&self.through_pipelines, wanted.1) {
+                    let sides = usize::from(wanted.0);
+                    pass.set_pipeline(&through[sides]);
+                    draw.record(
+                        &mut pass,
+                        &self.white_colors,
+                        &self.lod_params,
+                        changed.then_some(material),
+                    );
+                    pass.set_pipeline(&self.blend_pipelines[sides]);
+                    draw.record(&mut pass, &self.white_colors, &self.lod_params, None);
+                    state = wanted;
+                    continue;
+                }
+                if wanted != state {
+                    state = wanted;
+                    pass.set_pipeline(match state {
+                        (false, false) => &self.main_pipeline,
+                        (true, false) => &self.double_sided_pipeline,
+                        (false, true) => &self.blend_pipelines[0],
+                        (true, true) => &self.blend_pipelines[1],
                     });
                 }
                 draw.record(

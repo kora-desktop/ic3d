@@ -23,3 +23,15 @@ fn bytes_must_fill_the_picture() {
     let average = red_green().average();
     assert!((average[0] - 0.5).abs() < 1e-3 && (average[1] - 0.5).abs() < 1e-3);
 }
+
+#[test]
+fn linear_samples_blend_after_decoding() {
+    // Black and white side by side: halfway between them is half the light,
+    // which is brighter than half the sRGB value decoded.
+    let image = ModelImage::new(2, 1, vec![0, 0, 0, 255, 255, 255, 255, 255]).expect("an image");
+    let wrap = [Wrap::ClampToEdge; 2];
+    let linear = image.sample_linear([0.5, 0.5], wrap);
+    assert!((linear[0] - 0.5).abs() < 1e-3, "{linear:?}");
+    assert!((image.sample([0.5, 0.5], wrap)[0] - 0.5).abs() < 1e-3);
+    assert_eq!(linear[3], 1.0);
+}

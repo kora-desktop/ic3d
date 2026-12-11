@@ -4,6 +4,7 @@
   conformance.py manifest  rebuild conformance/manifest.json (downloads everything once)
   conformance.py fetch     download the manifest's files into the cache, checking hashes
   conformance.py run       render every model with the CPU rasteriser and write the matrix
+  conformance.py gpu       draw every model on the CPU and the GPU (headless) and rank how far apart they are
 
 The models are untrusted data: they are only read, by the render tool, one per
 process under a time and memory limit, so a crash or hang is a result, not a stop.
@@ -277,6 +278,44 @@ def cmd_run(args):
     return 1 if counts.get("crash") or counts.get("hang") else 0
 
 
+def cmd_gpu(args):
+    """One model at a time: the GPU is shared."""
+    out = args.out
+    out.mkdir(parents=True, exist_ok=True)
+    results = {}
+    for e in selected(load_manifest(), args.only):
+        main = args.cache / safe(e["id"]) / safe(e["main"])
+        prefix = out / e["id"].replace("/", "__")
+        try:
+            p = subprocess.run([args.tool, "compare", str(main), str(prefix)], capture_output=True,
+                               text=True, timeout=args.timeout, preexec_fn=limits(args.memory << 20))
+        except subprocess.TimeoutExpired:
+            results[e["id"]] = {"error": f"over {args.timeout}s"}
+            continue
+        lines = p.stdout.strip().splitlines()
+        if p.returncode != 0 or not lines:
+            tail = (p.stderr.strip().splitlines() or ["no output"])[-1][:200]
+            results[e["id"]] = {"error": f"exit {p.returncode}: {tail}"}
+            continue
+        results[e["id"]] = json.loads(lines[-1])
+    (out / "gpu.json").write_text(json.dumps(results, indent=1, sort_keys=True) + "\n")
+    ranked = sorted(results, key=lambda k: -results[k].get("mean", 999))
+    rows = ["| Model | Mean difference | Pixels changed | Detail |", "|---|---|---|---|"]
+    for k in ranked:
+        r = results[k]
+        rows.append(f"| {k} | {r.get('mean', '')} | {r.get('changed', '')} | {r.get('error', '')} |")
+    (out / "gpu.md").write_text("# GPU against CPU\n\n" + "\n".join(rows) + "\n")
+    sheet = [args.tool, "sheet", str(out / "gpu-sheet.png")]
+    for k in ranked:
+        prefix = out / k.replace("/", "__")
+        if Path(f"{prefix}-gpu.png").exists():
+            sheet.append(f"{prefix}-gpu.png={prefix}-cpu.png")
+    subprocess.run(sheet, check=False)
+    failed = sum(1 for r in results.values() if "error" in r)
+    print(f"{len(results) - failed} compared, {failed} failed")
+    return 1 if failed else 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cache", type=Path, default=CACHE)
@@ -293,8 +332,14 @@ def main():
     r.add_argument("--out", type=Path, default=CACHE / "report")
     r.add_argument("--timeout", type=int, default=120)
     r.add_argument("--memory", type=int, default=8192, help="MiB per model")
+    g = sub.add_parser("gpu")
+    g.add_argument("tool", help="the model_conformance example binary")
+    g.add_argument("only", nargs="*", help="substrings of the ids to compare")
+    g.add_argument("--out", type=Path, default=CACHE / "gpu")
+    g.add_argument("--timeout", type=int, default=120)
+    g.add_argument("--memory", type=int, default=8192, help="MiB per model")
     args = ap.parse_args()
-    return {"manifest": cmd_manifest, "fetch": cmd_fetch, "run": cmd_run}[args.cmd](args) or 0
+    return {"manifest": cmd_manifest, "fetch": cmd_fetch, "run": cmd_run, "gpu": cmd_gpu}[args.cmd](args) or 0
 
 
 if __name__ == "__main__":
