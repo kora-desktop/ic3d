@@ -9,6 +9,7 @@ use crate::pipeline::render_pipeline::{PipelineConfig, RenderPipeline3D};
 use crate::pipeline::shaders::BLINN_PHONG_WGSL;
 use crate::pipeline::utils::compose_shader;
 use crate::scene::builder::SceneData;
+use glam::Mat4;
 use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
 use iced::Rectangle;
@@ -137,20 +138,29 @@ impl shader::Primitive for Scene3DPrimitive {
         target: &wgpu::TextureView,
         clip_bounds: &Rectangle<u32>,
     ) {
+        // Every chunk casts shadows; only the chunks in view are drawn.
+        let view_projection = Mat4::from_cols_array_2d(&self.scene.uniforms.view_projection);
         let mut offset = 0_u32;
-        let draws: Vec<_> = self
-            .draws
-            .iter()
-            .zip(&pipeline.mesh_buffers)
-            .map(|(group, mesh_buf)| {
-                let count = group.instances.len() as u32;
-                let draw = pipeline.renderer.draw(mesh_buf, offset..offset + count);
-                offset += count;
-                draw
-            })
-            .collect();
+        let mut casters = Vec::new();
+        let mut draws = Vec::new();
+        for (group, mesh_buf) in self.draws.iter().zip(&pipeline.mesh_buffers) {
+            let count = group.instances.len() as u32;
+            let range = offset..offset + count;
+            offset += count;
+            let models: Vec<Mat4> = group
+                .instances
+                .iter()
+                .map(|i| Mat4::from_cols_array_2d(&i.model))
+                .collect();
+            casters.extend(pipeline.renderer.draw_all(mesh_buf, range.clone()));
+            draws.extend(
+                pipeline
+                    .renderer
+                    .draw_visible(mesh_buf, range, view_projection, &models),
+            );
+        }
 
-        pipeline.renderer.render(
+        pipeline.renderer.render_with_casters(
             encoder,
             target,
             (
@@ -159,6 +169,7 @@ impl shader::Primitive for Scene3DPrimitive {
                 clip_bounds.width,
                 clip_bounds.height,
             ),
+            &casters,
             &draws,
             pipeline.custom_bind_group.as_ref(),
         );
