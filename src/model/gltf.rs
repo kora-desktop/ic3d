@@ -1,13 +1,13 @@
 //! glTF 2.0 and GLB: the default scene's meshes, materials, textures, vertex
 //! colours, skins, morph targets and node animations.
 //!
-//! Compressed meshes (Draco, meshopt) and Basis Universal textures are not
-//! read: a file that needs them gives [`LoadError::Unsupported`].
+//! Draco and meshopt compression are decoded first, in [`compressed`]; Basis
+//! Universal (KTX2) textures are transcoded with the other pictures.
 
-use super::accessor;
 use super::picture::{ModelImage, Wrap};
 use super::skin::{ModelSkin, PartMorph, PartSkin};
 use super::texture::{AlphaMode, ModelTexture};
+use super::{accessor, compressed};
 use super::{
     indexed, Animation, AnimationChannel, Format, Interpolation, LoadError, Model, ModelMaterial,
     ModelNode, ModelPart, Target,
@@ -38,6 +38,10 @@ const READ: &[&str] = &[
     "KHR_materials_variants",
     "KHR_lights_punctual",
     "EXT_texture_webp",
+    "KHR_texture_basisu",
+    "KHR_draco_mesh_compression",
+    "EXT_meshopt_compression",
+    "KHR_meshopt_compression",
     "EXT_mesh_gpu_instancing",
     "KHR_node_visibility",
 ];
@@ -56,7 +60,6 @@ const APPROXIMATED: &[(&str, &str)] = &[
         "KHR_materials_pbrSpecularGlossiness",
         "specular-glossiness materials",
     ),
-    ("KHR_texture_basisu", "Basis Universal textures"),
 ];
 
 pub(super) fn read(
@@ -65,10 +68,9 @@ pub(super) fn read(
     base: Option<&Path>,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Model, LoadError> {
-    let parse = |e: ::gltf::Error| LoadError::Parse(e.to_string());
     let (document, blob, pointers) = document(bytes)?;
     check(&document)?;
-    let buffers = ::gltf::import_buffers(&document, base, blob).map_err(parse)?;
+    let (document, buffers) = compressed::load(document, base, blob)?;
     progress(0.2);
 
     let nodes = nodes(&document);
@@ -230,7 +232,10 @@ fn check(document: &::gltf::Document) -> Result<(), LoadError> {
             path.starts_with("extensionsRequired") || path.starts_with("extensionsUsed");
         // A texture may name its image only in an extension (WebP, KTX2).
         let sourceless = path.starts_with("textures[") && path.ends_with("].source");
-        if problem.is_none() && !(extension && error == Invalid::Unsupported) && !sourceless {
+        // An accessor without a view reads as zeros, or is filled by Draco.
+        let viewless = path.starts_with("accessors[") && path.ends_with("].bufferView");
+        let allowed = (extension && error == Invalid::Unsupported) || sourceless || viewless;
+        if problem.is_none() && !allowed {
             problem = Some(format!("{path}: {error}"));
         }
     });
@@ -540,13 +545,20 @@ impl<'a> Images<'a> {
             .extension_value("EXT_texture_webp")
             .and_then(|v| v.get("source"))
             .and_then(serde_json_index);
+        let basisu = texture
+            .extension_value("KHR_texture_basisu")
+            .and_then(|v| v.get("source"))
+            .and_then(serde_json_index);
         let own = self
             .document
             .as_json()
             .textures
             .get(texture.index())
             .map(|t| t.source.value());
-        [webp, own].into_iter().flatten().find(|&i| self.decode(i))
+        [webp, basisu, own]
+            .into_iter()
+            .flatten()
+            .find(|&i| self.decode(i))
     }
 
     fn decode(&mut self, index: usize) -> bool {
