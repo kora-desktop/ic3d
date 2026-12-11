@@ -38,11 +38,39 @@ fn material(rest: &[&str]) -> Option<MaterialProperty> {
         ["extensions", "KHR_materials_emissive_strength", "emissiveStrength"] => {
             P::EmissiveStrength
         }
+        ["extensions", "KHR_materials_transmission", "transmissionFactor"] => P::Transmission,
+        ["extensions", "KHR_materials_clearcoat", "clearcoatFactor"] => P::Clearcoat,
+        ["extensions", "KHR_materials_clearcoat", "clearcoatRoughnessFactor"] => {
+            P::ClearcoatRoughness
+        }
+        ["extensions", "KHR_materials_sheen", "sheenColorFactor"] => P::SheenColor,
+        ["extensions", "KHR_materials_sheen", "sheenRoughnessFactor"] => P::SheenRoughness,
+        ["extensions", "KHR_materials_ior", "ior"] => P::Ior,
+        ["extensions", "KHR_materials_volume", "thicknessFactor"] => P::Thickness,
+        ["extensions", "KHR_materials_volume", "attenuationColor"] => P::AttenuationColor,
+        ["extensions", "KHR_materials_volume", "attenuationDistance"] => P::AttenuationDistance,
+        ["extensions", "KHR_materials_iridescence", "iridescenceFactor"] => P::Iridescence,
+        ["extensions", "KHR_materials_specular", "specularFactor"] => P::Specular,
+        ["extensions", "KHR_materials_specular", "specularColorFactor"] => P::SpecularColor,
+        ["extensions", "KHR_materials_anisotropy", "anisotropyStrength"] => P::Anisotropy,
         [texture @ .., "extensions", "KHR_texture_transform", what] => {
             let slot = match texture {
                 ["pbrMetallicRoughness", "baseColorTexture"] => TextureSlot::BaseColor,
+                ["pbrMetallicRoughness", "metallicRoughnessTexture"] => {
+                    TextureSlot::MetallicRoughness
+                }
                 ["emissiveTexture"] => TextureSlot::Emissive,
                 ["normalTexture"] => TextureSlot::Normal,
+                ["occlusionTexture"] => TextureSlot::Occlusion,
+                ["extensions", "KHR_materials_transmission", "transmissionTexture"] => {
+                    TextureSlot::Transmission
+                }
+                ["extensions", "KHR_materials_clearcoat", "clearcoatTexture"] => {
+                    TextureSlot::Clearcoat
+                }
+                ["extensions", "KHR_materials_sheen", "sheenColorTexture"] => {
+                    TextureSlot::SheenColor
+                }
                 _ => return None,
             };
             match *what {

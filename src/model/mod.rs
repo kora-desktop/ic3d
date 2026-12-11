@@ -26,6 +26,7 @@ mod ply_binary;
 mod pointer;
 mod pose;
 pub mod raster;
+mod shading;
 mod skin;
 mod stl;
 mod texture;
@@ -40,6 +41,7 @@ pub use error::LoadError;
 pub use format::Format;
 pub use light::{LightKind, ModelLight, PlacedLight};
 pub use picture::{ModelImage, Wrap};
+pub use shading::MaterialLayers;
 pub use skin::{ModelSkin, PartMorph, PartSkin};
 pub use texture::{AlphaMode, ModelTexture};
 
@@ -65,6 +67,9 @@ pub struct ModelMaterial {
     alpha_mode: AlphaMode,
     double_sided: bool,
     unlit: bool,
+    occlusion_strength: f32,
+    textures: [Option<ModelTexture>; TextureSlot::EXTRA],
+    layers: MaterialLayers,
 }
 
 impl ModelMaterial {
@@ -85,6 +90,9 @@ impl ModelMaterial {
             alpha_mode: AlphaMode::Opaque,
             double_sided: false,
             unlit: false,
+            occlusion_strength: 1.0,
+            textures: [None; TextureSlot::EXTRA],
+            layers: MaterialLayers::default(),
         }
     }
 
@@ -114,6 +122,54 @@ impl ModelMaterial {
         self.emissive = emissive;
         self.emissive_texture = texture;
         self
+    }
+
+    /// The same material reading `texture` for `slot`: metallic-roughness,
+    /// occlusion or an extension layer's. Base colour, emissive and normal
+    /// textures have their own builders.
+    #[must_use]
+    pub fn with_texture(mut self, slot: TextureSlot, texture: ModelTexture) -> Self {
+        if let Some(i) = slot.extra() {
+            self.textures[i] = Some(texture);
+        }
+        self
+    }
+
+    /// The texture `slot` reads, if any.
+    #[must_use]
+    pub fn texture(&self, slot: TextureSlot) -> Option<ModelTexture> {
+        match slot {
+            TextureSlot::BaseColor => self.base_color_texture,
+            TextureSlot::Emissive => self.emissive_texture,
+            TextureSlot::Normal => self.normal_texture.map(|(t, _)| t),
+            other => other.extra().and_then(|i| self.textures[i]),
+        }
+    }
+
+    /// How strongly the occlusion texture darkens, 0 to 1.
+    #[must_use]
+    pub fn with_occlusion_strength(mut self, strength: f32) -> Self {
+        self.occlusion_strength = strength;
+        self
+    }
+
+    /// The occlusion texture's strength.
+    #[must_use]
+    pub fn occlusion_strength(&self) -> f32 {
+        self.occlusion_strength
+    }
+
+    /// The same material with the extension layers `layers`.
+    #[must_use]
+    pub fn with_layers(mut self, layers: MaterialLayers) -> Self {
+        self.layers = layers;
+        self
+    }
+
+    /// The extension layers: transmission, volume, clearcoat, sheen and the rest.
+    #[must_use]
+    pub fn layers(&self) -> MaterialLayers {
+        self.layers
     }
 
     /// Multiply the emitted light by `strength`

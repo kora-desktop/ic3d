@@ -6,12 +6,13 @@
 //! Universal (KTX2) textures are transcoded with the other pictures.
 
 use super::picture::{ModelImage, Wrap};
+use super::shading::{self, MaterialLayers};
 use super::skin::{ModelSkin, PartMorph, PartSkin};
 use super::texture::{AlphaMode, ModelTexture};
 use super::{accessor, compressed, pointer};
 use super::{
     indexed, Animation, AnimationChannel, Format, Interpolation, LightKind, LoadError, Model,
-    ModelCamera, ModelLight, ModelMaterial, ModelNode, ModelPart, Projection, Target,
+    ModelCamera, ModelLight, ModelMaterial, ModelNode, ModelPart, Projection, Target, TextureSlot,
 };
 use ::gltf::json::validation::{Error as Invalid, Validate};
 use ::gltf::mesh::{Mode, Semantic};
@@ -48,22 +49,6 @@ const READ: &[&str] = &[
     "KHR_animation_pointer",
 ];
 
-/// Material extensions drawn only approximately, named for the viewer.
-const APPROXIMATED: &[(&str, &str)] = &[
-    ("KHR_materials_transmission", "glass and transmission"),
-    ("KHR_materials_volume", "volume"),
-    ("KHR_materials_clearcoat", "clearcoat"),
-    ("KHR_materials_sheen", "sheen"),
-    ("KHR_materials_iridescence", "iridescence"),
-    ("KHR_materials_anisotropy", "anisotropy"),
-    ("KHR_materials_dispersion", "dispersion"),
-    ("KHR_materials_specular", "specular colour"),
-    (
-        "KHR_materials_pbrSpecularGlossiness",
-        "specular-glossiness materials",
-    ),
-];
-
 pub(super) fn read(
     bytes: &[u8],
     format: Format,
@@ -75,7 +60,10 @@ pub(super) fn read(
         .iter()
         .filter_map(|(a, s, p)| pointer::parse(p).map(|(i, t)| (*a, *s, i, t)))
         .collect();
-    let unread_pointers = read_pointers.len() != pointers.len();
+    // A moving transform of a texture that is not drawn changes nothing.
+    let unread_pointers = pointers
+        .iter()
+        .any(|(_, _, p)| pointer::parse(p).is_none() && !p.contains("/KHR_texture_transform/"));
     let animated_visibility = read_pointers.iter().any(|p| p.3 == Target::Visible);
     check(&document)?;
     let (document, buffers) = compressed::load(document, base, blob)?;
@@ -265,11 +253,13 @@ fn friendly(extension: &str) -> &str {
 
 /// What the document uses that is not drawn, or drawn only roughly.
 fn unsupported(document: &::gltf::Document) -> Vec<String> {
-    let mut out: Vec<String> = document
+    let mut out = Vec::new();
+    if document
         .extensions_used()
-        .filter_map(|e| APPROXIMATED.iter().find(|(name, _)| *name == e))
-        .map(|(_, what)| (*what).to_string())
-        .collect();
+        .any(|e| e == "KHR_materials_scatter")
+    {
+        out.push("subsurface scattering".into());
+    }
     if document.scenes().len() > 1 {
         out.push("scenes other than the first".into());
     }
@@ -559,6 +549,31 @@ impl<'a> Images<'a> {
         Some(out)
     }
 
+    /// A texture named in an extension's JSON `{index, texCoord, extensions}`.
+    fn json(&mut self, info: &::gltf::json::Value) -> Option<ModelTexture> {
+        let texture = self
+            .document
+            .textures()
+            .nth(serde_json_index(&info["index"])?)?;
+        let set = info["texCoord"].as_u64().unwrap_or(0);
+        let mut out = self.plain(&texture, u32::try_from(set).ok()?)?;
+        let t = &info["extensions"]["KHR_texture_transform"];
+        if t.is_object() {
+            if let Some(set) = t["texCoord"].as_u64().and_then(|s| usize::try_from(s).ok()) {
+                out = ModelTexture::new(out.image(), set).with_wrap(out.wrap());
+            }
+            let pair = |v: &::gltf::json::Value, d: f32| {
+                [number(&v[0]).unwrap_or(d), number(&v[1]).unwrap_or(d)]
+            };
+            out = out.with_transform(
+                pair(&t["offset"], 0.0),
+                number(&t["rotation"]).unwrap_or(0.0),
+                pair(&t["scale"], 1.0),
+            );
+        }
+        Some(out)
+    }
+
     /// `texture` read through UV set `tex_coord`, without a transform.
     fn plain(&mut self, texture: &::gltf::Texture, tex_coord: u32) -> Option<ModelTexture> {
         let index = self.source(texture)?;
@@ -630,6 +645,11 @@ impl<'a> Images<'a> {
     }
 }
 
+#[allow(clippy::cast_possible_truncation)]
+fn number(v: &::gltf::json::Value) -> Option<f32> {
+    v.as_f64().map(|x| x as f32)
+}
+
 fn serde_json_index(v: &::gltf::json::Value) -> Option<usize> {
     v.as_u64().and_then(|i| usize::try_from(i).ok())
 }
@@ -654,32 +674,148 @@ fn percent_decode(uri: &str) -> String {
 
 fn material(m: &::gltf::Material, images: &mut Images) -> ModelMaterial {
     let pbr = m.pbr_metallic_roughness();
-    let factor = pbr.base_color_factor();
+    let mut factor = pbr.base_color_factor();
+    let (mut metallic, mut roughness) = (pbr.metallic_factor(), pbr.roughness_factor());
+    let mut base_texture = pbr.base_color_texture().and_then(|i| images.texture(&i));
+    let gloss = m.extension_value("KHR_materials_pbrSpecularGlossiness");
+    if let Some(g) = gloss {
+        let four =
+            |v: &::gltf::json::Value, d: f32| [0, 1, 2, 3].map(|i| number(&v[i]).unwrap_or(d));
+        let diffuse = four(&g["diffuseFactor"], 1.0);
+        let specular = Vec3::from_slice(&four(&g["specularFactor"], 1.0)[..3]);
+        // Textured values enter the conversion as their averages.
+        let mut average = |key: &str| {
+            let t = images.json(&g[key])?;
+            let image = images.decoded[t.image()].as_ref()?;
+            Some((t, image.average()))
+        };
+        let diffuse_map = average("diffuseTexture");
+        let specular_map = average("specularGlossinessTexture");
+        let mean = |map: &Option<(ModelTexture, [f32; 4])>, i: usize| map.map_or(1.0, |m| m.1[i]);
+        let diffuse_rgb = Vec3::from_slice(&diffuse[..3])
+            * Vec3::new(
+                mean(&diffuse_map, 0),
+                mean(&diffuse_map, 1),
+                mean(&diffuse_map, 2),
+            );
+        let specular = specular
+            * Vec3::new(
+                mean(&specular_map, 0),
+                mean(&specular_map, 1),
+                mean(&specular_map, 2),
+            );
+        let glossiness = number(&g["glossinessFactor"]).unwrap_or(1.0) * mean(&specular_map, 3);
+        let (base, m) = shading::from_specular_glossiness(diffuse_rgb, specular);
+        (metallic, roughness) = (m, 1.0 - glossiness);
+        // A metal's diffuse map is black: its colour comes from the specular.
+        if m < 0.5 {
+            factor = diffuse;
+            base_texture = diffuse_map.map(|d| d.0).or(base_texture);
+        } else {
+            factor = [base.x, base.y, base.z, diffuse[3]];
+            base_texture = None;
+        }
+    }
     let mut out = ModelMaterial::new(m.name().unwrap_or(""), factor)
-        .with_finish(pbr.metallic_factor(), pbr.roughness_factor())
+        .with_finish(metallic, roughness)
         .with_double_sided(m.double_sided())
         .with_unlit(m.unlit())
+        .with_layers(layers(m))
         .with_alpha_mode(match m.alpha_mode() {
             ::gltf::material::AlphaMode::Opaque => AlphaMode::Opaque,
             ::gltf::material::AlphaMode::Mask => AlphaMode::Mask(m.alpha_cutoff().unwrap_or(0.5)),
             ::gltf::material::AlphaMode::Blend => AlphaMode::Blend,
         });
-    if let Some(info) = pbr.base_color_texture() {
-        if let Some(texture) = images.texture(&info) {
-            let average = images.decoded[texture.image()]
-                .as_ref()
-                .map_or([1.0; 4], ModelImage::average);
-            out = out.with_base_color_texture(texture, average);
-        }
+    if let Some(texture) = base_texture {
+        let average = images.decoded[texture.image()]
+            .as_ref()
+            .map_or([1.0; 4], ModelImage::average);
+        out = out.with_base_color_texture(texture, average);
     }
     if let Some(normal) = m.normal_texture() {
         if let Some(texture) = images.plain(&normal.texture(), normal.tex_coord()) {
             out = out.with_normal_texture(texture, normal.scale());
         }
     }
+    if gloss.is_none() {
+        if let Some(t) = pbr
+            .metallic_roughness_texture()
+            .and_then(|i| images.texture(&i))
+        {
+            out = out.with_texture(TextureSlot::MetallicRoughness, t);
+        }
+    }
+    if let Some(occlusion) = m.occlusion_texture() {
+        if let Some(t) = images.plain(&occlusion.texture(), occlusion.tex_coord()) {
+            out = out
+                .with_texture(TextureSlot::Occlusion, t)
+                .with_occlusion_strength(occlusion.strength());
+        }
+    }
+    let extension = |name: &str, key: &str| m.extension_value(name).map(|e| e[key].clone());
+    for (slot, name, key) in [
+        (
+            TextureSlot::Transmission,
+            "KHR_materials_transmission",
+            "transmissionTexture",
+        ),
+        (
+            TextureSlot::Clearcoat,
+            "KHR_materials_clearcoat",
+            "clearcoatTexture",
+        ),
+        (
+            TextureSlot::SheenColor,
+            "KHR_materials_sheen",
+            "sheenColorTexture",
+        ),
+    ] {
+        if let Some(t) = extension(name, key).and_then(|v| images.json(&v)) {
+            out = out.with_texture(slot, t);
+        }
+    }
     let emissive_texture = m.emissive_texture().and_then(|info| images.texture(&info));
     out.with_emissive(m.emissive_factor(), emissive_texture)
         .with_emissive_strength(m.emissive_strength().unwrap_or(1.0))
+}
+
+/// The PBR extension layers' factors.
+fn layers(m: &::gltf::Material) -> MaterialLayers {
+    let mut l = MaterialLayers::default();
+    let get = |name: &str, key: &str| m.extension_value(name).and_then(|e| number(&e[key]));
+    let rgb = |name: &str, key: &str| {
+        let v = &m.extension_value(name)?[key];
+        Some([0, 1, 2].map(|i| number(&v[i]).unwrap_or(1.0)))
+    };
+    l.ior = get("KHR_materials_ior", "ior").unwrap_or(l.ior);
+    l.specular = get("KHR_materials_specular", "specularFactor").unwrap_or(l.specular);
+    l.specular_color =
+        rgb("KHR_materials_specular", "specularColorFactor").unwrap_or(l.specular_color);
+    l.transmission = get("KHR_materials_transmission", "transmissionFactor").unwrap_or(0.0);
+    // Scattering sends the light back out: draw it as a solid surface.
+    if m.extension_value("KHR_materials_scatter").is_some() {
+        l.transmission = 0.0;
+    }
+    l.thickness = get("KHR_materials_volume", "thicknessFactor").unwrap_or(0.0);
+    l.attenuation_color =
+        rgb("KHR_materials_volume", "attenuationColor").unwrap_or(l.attenuation_color);
+    l.attenuation_distance =
+        get("KHR_materials_volume", "attenuationDistance").unwrap_or(f32::INFINITY);
+    l.dispersion = get("KHR_materials_dispersion", "dispersion").unwrap_or(0.0);
+    l.clearcoat = get("KHR_materials_clearcoat", "clearcoatFactor").unwrap_or(0.0);
+    l.clearcoat_roughness =
+        get("KHR_materials_clearcoat", "clearcoatRoughnessFactor").unwrap_or(0.0);
+    if m.extension_value("KHR_materials_sheen").is_some() {
+        l.sheen_color = rgb("KHR_materials_sheen", "sheenColorFactor").unwrap_or([0.0; 3]);
+        l.sheen_roughness = get("KHR_materials_sheen", "sheenRoughnessFactor").unwrap_or(0.0);
+    }
+    l.iridescence = get("KHR_materials_iridescence", "iridescenceFactor").unwrap_or(0.0);
+    l.iridescence_ior = get("KHR_materials_iridescence", "iridescenceIor").unwrap_or(1.3);
+    l.iridescence_thickness =
+        get("KHR_materials_iridescence", "iridescenceThicknessMaximum").unwrap_or(400.0);
+    l.anisotropy = get("KHR_materials_anisotropy", "anisotropyStrength").unwrap_or(0.0);
+    l.anisotropy_rotation = get("KHR_materials_anisotropy", "anisotropyRotation").unwrap_or(0.0);
+    l
 }
 
 fn skin(s: &::gltf::Skin, buffers: &[::gltf::buffer::Data]) -> ModelSkin {
@@ -779,8 +915,6 @@ fn lights(document: &::gltf::Document) -> Vec<ModelLight> {
     else {
         return Vec::new();
     };
-    #[allow(clippy::cast_possible_truncation)]
-    let number = |v: &::gltf::json::Value| v.as_f64().map(|x| x as f32);
     list.iter()
         .map(|l| {
             let kind = match l["type"].as_str() {

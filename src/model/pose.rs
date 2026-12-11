@@ -172,6 +172,21 @@ impl ModelMaterial {
                 }
                 self.base_color_factor = rgba;
             }
+            MaterialProperty::Transmission => self.layers.transmission = v(0),
+            MaterialProperty::Clearcoat => self.layers.clearcoat = v(0),
+            MaterialProperty::ClearcoatRoughness => self.layers.clearcoat_roughness = v(0),
+            MaterialProperty::SheenColor => self.layers.sheen_color = [v(0), v(1), v(2)],
+            MaterialProperty::SheenRoughness => self.layers.sheen_roughness = v(0),
+            MaterialProperty::Ior => self.layers.ior = v(0),
+            MaterialProperty::Thickness => self.layers.thickness = v(0),
+            MaterialProperty::AttenuationColor => {
+                self.layers.attenuation_color = [v(0), v(1), v(2)];
+            }
+            MaterialProperty::AttenuationDistance => self.layers.attenuation_distance = v(0),
+            MaterialProperty::Iridescence => self.layers.iridescence = v(0),
+            MaterialProperty::Specular => self.layers.specular = v(0),
+            MaterialProperty::SpecularColor => self.layers.specular_color = [v(0), v(1), v(2)],
+            MaterialProperty::Anisotropy => self.layers.anisotropy = v(0),
             MaterialProperty::Metallic => self.metallic = v(0),
             MaterialProperty::Roughness => self.roughness = v(0),
             MaterialProperty::Emissive => self.emissive = [v(0), v(1), v(2)],
@@ -188,6 +203,7 @@ impl ModelMaterial {
                     TextureSlot::BaseColor => self.base_color_texture.as_mut(),
                     TextureSlot::Emissive => self.emissive_texture.as_mut(),
                     TextureSlot::Normal => self.normal_texture.as_mut().map(|(t, _)| t),
+                    other => other.extra().and_then(|i| self.textures[i].as_mut()),
                 };
                 let Some(texture) = texture else {
                     return;

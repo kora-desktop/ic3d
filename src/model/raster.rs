@@ -1,15 +1,18 @@
 //! A small CPU rasteriser for a model's picture: thumbnails, a still where
 //! there is no GPU, and the reference the GPU view is compared against.
 //!
-//! It draws what a material says: base colour and its texture, vertex colours,
-//! normal maps, emissive light, alpha cut out or blended, unlit surfaces,
-//! skins and morph targets, lines and points. Light comes from near the eye,
-//! both sides alike, with a little ambient, plus the file's own lights. Edges are smoothed by drawing at twice the size and
-//! averaging.
+//! It draws what a material says: base colour, metallic and roughness with
+//! their textures, vertex colours, normal and occlusion maps, emissive light,
+//! alpha cut out or blended, unlit surfaces, the PBR extension layers
+//! ([`super::shading`]), skins and morph targets, lines and points. Light
+//! comes from a neutral studio environment, a light near the eye and the
+//! file's own lights; both sides of a surface are lit alike. Edges are
+//! smoothed by drawing at twice the size and averaging.
 
-use super::picture::srgb_to_linear;
-use super::texture::{AlphaMode, ModelTexture};
-use super::{LightKind, Model, ModelMaterial, PlacedLight};
+use super::picture::{srgb_to_linear, ModelImage};
+use super::shading;
+use super::texture::AlphaMode;
+use super::{LightKind, Model, ModelMaterial, PlacedLight, TextureSlot};
 use crate::camera::OrbitCamera;
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
@@ -61,6 +64,7 @@ pub fn render_posed(
     let up = right.cross(forward);
     let view = View {
         view_projection: camera.view_projection(aspect),
+        eye,
         right,
         up,
         forward,
@@ -82,6 +86,7 @@ pub fn render_camera(
     let world = view.inverse();
     let view = View {
         view_projection: camera.projection_matrix(aspect(options)) * view,
+        eye: world.w_axis.truncate(),
         right: world.x_axis.truncate(),
         up: world.y_axis.truncate(),
         forward: -world.z_axis.truncate(),
@@ -94,13 +99,18 @@ fn aspect(options: &RasterOptions) -> f32 {
     options.width.max(1) as f32 / options.height.max(1) as f32
 }
 
-/// Where the picture is seen from: the clip transform and the eye's axes.
+/// Where the picture is seen from: the clip transform, the eye and its axes.
 struct View {
     view_projection: Mat4,
+    eye: Vec3,
     right: Vec3,
     up: Vec3,
     forward: Vec3,
 }
+
+/// The head light's brightness: a white surface square to it shows about
+/// 0.6 from it alone.
+const HEAD_LIGHT: f32 = 1.9;
 
 fn draw(
     model: &Model,
@@ -109,13 +119,13 @@ fn draw(
     pose: Option<(usize, f32)>,
 ) -> Vec<u8> {
     let (w, h) = (options.width.max(1) * 2, options.height.max(1) * 2);
-    let view_projection = view.view_projection;
     let l = options.light.normalize_or_zero();
     let light = (view.right * l.x + view.up * l.y - view.forward * l.z).normalize_or_zero();
     let shade = Shade {
         light,
-        ambient: options.ambient,
+        ambient: options.ambient * 4.0,
         lights: model.placed_lights(pose),
+        eye: view.eye,
     };
 
     let mut target = Target::new(w, h, options.background);
@@ -139,18 +149,16 @@ fn draw(
             Some(mesh) => (mesh, Mat4::IDENTITY),
             None => (part.mesh(), model_matrix),
         };
-        let mvp = view_projection * matrix;
+        let mvp = view.view_projection * matrix;
         let normal_matrix = matrix.inverse().transpose();
-        let texture = |t: Option<ModelTexture>| {
-            let t = t?;
-            let image = model.images().get(t.image())?;
-            let uvs = part.texcoords(t.texcoord())?;
-            Some((t, image, uvs))
-        };
-        let base = texture(material.base_color_texture());
-        let emissive = texture(material.emissive_texture());
-        let bump = texture(material.normal_texture().map(|(t, _)| t));
+        let sets = [part.texcoords(0), part.texcoords(1)];
+        let frame_set = material
+            .normal_texture()
+            .map_or(0, |(t, _)| t.texcoord())
+            .min(1);
         let colors = part.colors();
+        let see_through =
+            material.alpha_mode() == AlphaMode::Blend || material.layers().transmission > 0.0;
         for (t, tri) in mesh.vertices().chunks_exact(3).enumerate() {
             let clip: [Vec4; 3] = std::array::from_fn(|i| mvp * Vec3::from(tri[i].pos).extend(1.0));
             if clip.iter().any(|c| c.w <= 1e-6) {
@@ -158,63 +166,50 @@ fn draw(
             }
             let corner = |i: usize| {
                 let v = t * 3 + i;
+                let uv = |s: Option<&[[f32; 2]]>| {
+                    s.and_then(|s| s.get(v))
+                        .map_or(Vec2::ZERO, |&uv| Vec2::from(uv))
+                };
                 Corner {
                     normal: normal_matrix
                         .transform_vector3(Vec3::from(tri[i].normal))
                         .normalize_or_zero(),
-                    base_uv: base.map_or(Vec2::ZERO, |(tex, _, uvs)| Vec2::from(tex.map(uvs[v]))),
-                    emissive_uv: emissive
-                        .map_or(Vec2::ZERO, |(tex, _, uvs)| Vec2::from(tex.map(uvs[v]))),
-                    normal_uv: bump.map_or(Vec2::ZERO, |(tex, _, uvs)| Vec2::from(tex.map(uvs[v]))),
+                    uv: [uv(sets[0]), uv(sets[1])],
                     color: colors.map_or(Vec4::ONE, |c| Vec4::from(c[v])),
                     world: matrix.transform_point3(Vec3::from(tri[i].pos)),
                 }
             };
             let corners = [corner(0), corner(1), corner(2)];
-            let world: [Vec3; 3] =
-                std::array::from_fn(|i| matrix.transform_point3(Vec3::from(tri[i].pos)));
+            let world = corners.map(|c| c.world);
             let face = (world[1] - world[0])
                 .cross(world[2] - world[0])
                 .normalize_or_zero();
+            let frame = sets[frame_set].map(|_| tangents(&world, &corners, frame_set));
+            if see_through {
+                let depth = clip.iter().map(|c| c.z / c.w).sum::<f32>();
+                blended.push((depth, clip, corners, index, face, frame));
+                continue;
+            }
             let surface = Surface {
                 material: &material,
-                base,
-                emissive,
-                bump: bump.map(|b| (b, tangents(&world, &corners))),
+                images: model.images(),
+                sets: sets.map(|s| s.is_some()),
+                frame,
                 face,
             };
-            let fragment = |b: Vec3| shade.fragment(&surface, &corners, b);
-            if material.alpha_mode() == AlphaMode::Blend {
-                let depth = clip.iter().map(|c| c.z / c.w).sum::<f32>();
-                blended.push((
-                    depth,
-                    clip,
-                    corners,
-                    index,
-                    face,
-                    surface.bump.map(|(_, t)| t),
-                ));
-            } else {
-                target.triangle(clip, &fragment, false);
-            }
+            target.triangle(clip, &|b| shade.fragment(&surface, &corners, b), false);
         }
     }
-    // Blended surfaces go over everything opaque, farthest first.
+    // See-through surfaces go over everything opaque, farthest first.
     blended.sort_by(|a, b| b.0.total_cmp(&a.0));
     for (_, clip, corners, index, face, frame) in blended {
         let part = &model.parts()[index];
         let material = material_of(part);
-        let texture = |t: Option<ModelTexture>| {
-            let t = t?;
-            let image = model.images().get(t.image())?;
-            let uvs = part.texcoords(t.texcoord())?;
-            Some((t, image, uvs))
-        };
         let surface = Surface {
             material: &material,
-            base: texture(material.base_color_texture()),
-            emissive: texture(material.emissive_texture()),
-            bump: texture(material.normal_texture().map(|(t, _)| t)).zip(frame),
+            images: model.images(),
+            sets: [part.texcoords(0).is_some(), part.texcoords(1).is_some()],
+            frame,
             face,
         };
         target.triangle(clip, &|b| shade.fragment(&surface, &corners, b), true);
@@ -230,13 +225,11 @@ pub fn thumbnail(model: &Model, options: &RasterOptions) -> Vec<u8> {
     render(model, &camera, options)
 }
 
-/// A triangle's tangent and bitangent: where U and V increase across it.
-fn tangents(world: &[Vec3; 3], c: &[Corner; 3]) -> (Vec3, Vec3) {
+/// A triangle's tangent and bitangent: where U and V of UV set `set`
+/// increase across it.
+fn tangents(world: &[Vec3; 3], c: &[Corner; 3], set: usize) -> (Vec3, Vec3) {
     let (e1, e2) = (world[1] - world[0], world[2] - world[0]);
-    let (d1, d2) = (
-        c[1].normal_uv - c[0].normal_uv,
-        c[2].normal_uv - c[0].normal_uv,
-    );
+    let (d1, d2) = (c[1].uv[set] - c[0].uv[set], c[2].uv[set] - c[0].uv[set]);
     let det = d1.x * d2.y - d2.x * d1.y;
     if det.abs() < 1e-12 {
         return (Vec3::ZERO, Vec3::ZERO);
@@ -246,113 +239,154 @@ fn tangents(world: &[Vec3; 3], c: &[Corner; 3]) -> (Vec3, Vec3) {
     (t.normalize_or_zero(), b.normalize_or_zero())
 }
 
-type Bump<'a> = (ModelTexture, &'a super::ModelImage, &'a [[f32; 2]]);
-
-type Bound<'a> = Option<Bump<'a>>;
-
 /// A triangle corner's values, interpolated across it.
 #[derive(Clone, Copy)]
 struct Corner {
     normal: Vec3,
-    base_uv: Vec2,
-    emissive_uv: Vec2,
-    normal_uv: Vec2,
+    /// UV sets 0 and 1, before any texture's transform.
+    uv: [Vec2; 2],
     color: Vec4,
     world: Vec3,
 }
 
 struct Surface<'a> {
     material: &'a ModelMaterial,
-    base: Bound<'a>,
-    emissive: Bound<'a>,
-    /// The normal map and the triangle's tangent and bitangent.
-    bump: Option<(Bump<'a>, (Vec3, Vec3))>,
+    images: &'a [ModelImage],
+    /// Which UV sets the part has.
+    sets: [bool; 2],
+    /// The triangle's tangent and bitangent, when it has UVs.
+    frame: Option<(Vec3, Vec3)>,
     face: Vec3,
+}
+
+impl Surface<'_> {
+    /// Texture `slot` at UVs `uv`, straight RGBA as stored.
+    fn sample(&self, slot: TextureSlot, uv: &[Vec2; 2]) -> Option<[f32; 4]> {
+        let t = self.material.texture(slot)?;
+        let set = t.texcoord();
+        if !self.sets.get(set).copied().unwrap_or(false) {
+            return None;
+        }
+        let image = self.images.get(t.image())?;
+        Some(image.sample(t.map(uv[set].to_array()), t.wrap()))
+    }
+
+    /// Texture `slot`'s colour in linear RGB, white without one.
+    fn linear(&self, slot: TextureSlot, uv: &[Vec2; 2]) -> Vec4 {
+        self.sample(slot, uv).map_or(Vec4::ONE, |t| {
+            Vec4::new(
+                srgb_to_linear(t[0]),
+                srgb_to_linear(t[1]),
+                srgb_to_linear(t[2]),
+                t[3],
+            )
+        })
+    }
+}
+
+/// A shaded pixel: straight colour, coverage, and how much of what is
+/// behind still shows through it per channel.
+struct Fragment {
+    color: Vec3,
+    alpha: f32,
+    through: Vec3,
 }
 
 struct Shade {
     light: Vec3,
     ambient: f32,
     lights: Vec<PlacedLight>,
+    eye: Vec3,
 }
 
 impl Shade {
-    /// The linear, straight-alpha colour at barycentric `b`, or `None` where
-    /// an alpha mask cuts the surface away.
-    fn fragment(&self, s: &Surface, c: &[Corner; 3], b: Vec3) -> Option<Vec4> {
-        let mix4 = |f: fn(&Corner) -> Vec4| f(&c[0]) * b.x + f(&c[1]) * b.y + f(&c[2]) * b.z;
-        let mix2 = |f: fn(&Corner) -> Vec2| f(&c[0]) * b.x + f(&c[1]) * b.y + f(&c[2]) * b.z;
-        let mut color = Vec4::from(s.material.base_color_factor()) * mix4(|c| c.color);
-        if let Some((tex, image, _)) = s.base {
-            let t = image.sample(mix2(|c| c.base_uv).to_array(), tex.wrap());
-            color *= Vec4::new(
-                srgb_to_linear(t[0]),
-                srgb_to_linear(t[1]),
-                srgb_to_linear(t[2]),
-                t[3],
-            );
-        }
-        match s.material.alpha_mode() {
+    /// The pixel at barycentric `b`, or `None` where an alpha mask cuts the
+    /// surface away.
+    fn fragment(&self, s: &Surface, c: &[Corner; 3], b: Vec3) -> Option<Fragment> {
+        let mix = |f: fn(&Corner) -> Vec3| f(&c[0]) * b.x + f(&c[1]) * b.y + f(&c[2]) * b.z;
+        let uv = [0, 1].map(|i| c[0].uv[i] * b.x + c[1].uv[i] * b.y + c[2].uv[i] * b.z);
+        let material = s.material;
+        let mut color = Vec4::from(material.base_color_factor())
+            * (c[0].color * b.x + c[1].color * b.y + c[2].color * b.z)
+            * s.linear(TextureSlot::BaseColor, &uv);
+        match material.alpha_mode() {
             AlphaMode::Mask(cutoff) if color.w < cutoff => return None,
             AlphaMode::Opaque | AlphaMode::Mask(_) => color.w = 1.0,
             AlphaMode::Blend => {}
         }
-        let mut rgb = color.truncate();
-        if !s.material.unlit() {
-            let mut n =
-                (c[0].normal * b.x + c[1].normal * b.y + c[2].normal * b.z).normalize_or(s.face);
-            if let Some(((tex, image, _), (t, bt))) = s.bump {
-                let scale = s.material.normal_texture().map_or(1.0, |(_, k)| k);
-                let m = image.sample(mix2(|c| c.normal_uv).to_array(), tex.wrap());
-                let (x, y, z) = (
-                    (m[0] * 2.0 - 1.0) * scale,
-                    (m[1] * 2.0 - 1.0) * scale,
-                    m[2] * 2.0 - 1.0,
-                );
-                // Re-square the frame around the smooth normal before bending it.
-                let t = (t - n * n.dot(t)).normalize_or_zero();
-                let bt = (bt - n * n.dot(bt) - t * t.dot(bt)).normalize_or_zero();
-                n = (t * x + bt * y + n * z).normalize_or(n);
-            }
-            let base = rgb;
-            rgb *= self.ambient + (1.0 - self.ambient) * n.dot(self.light).abs();
-            if !self.lights.is_empty() {
-                let p = c[0].world * b.x + c[1].world * b.y + c[2].world * b.z;
-                rgb += base * self.punctual(p, n);
-            }
+        let glow =
+            Vec3::from(material.emissive()) * s.linear(TextureSlot::Emissive, &uv).truncate();
+        if material.unlit() {
+            return Some(Fragment {
+                color: neutral(color.truncate() + glow),
+                alpha: color.w,
+                through: Vec3::ZERO,
+            });
         }
-        let mut glow = Vec3::from(s.material.emissive());
-        if let Some((tex, image, _)) = s.emissive {
-            let t = image.sample(mix2(|c| c.emissive_uv).to_array(), tex.wrap());
-            glow *= Vec3::new(
-                srgb_to_linear(t[0]),
-                srgb_to_linear(t[1]),
-                srgb_to_linear(t[2]),
+        let point = mix(|c| c.world);
+        let view = (self.eye - point).normalize_or(Vec3::Z);
+        let mut n = mix(|c| c.normal).normalize_or(s.face);
+        if let (Some((t, bt)), Some(m)) = (s.frame, s.sample(TextureSlot::Normal, &uv)) {
+            let scale = material.normal_texture().map_or(1.0, |(_, k)| k);
+            let (x, y, z) = (
+                (m[0] * 2.0 - 1.0) * scale,
+                (m[1] * 2.0 - 1.0) * scale,
+                m[2] * 2.0 - 1.0,
             );
+            // Re-square the frame around the smooth normal before bending it.
+            let t = (t - n * n.dot(t)).normalize_or_zero();
+            let bt = (bt - n * n.dot(bt) - t * t.dot(bt)).normalize_or_zero();
+            n = (t * x + bt * y + n * z).normalize_or(n);
         }
-        Some(neutral(rgb + glow).extend(color.w))
-    }
-}
-
-impl Shade {
-    /// The light the file's lights shine on point `p` facing `n` (either
-    /// side), Lambert's `1/pi` included.
-    fn punctual(&self, p: Vec3, n: Vec3) -> Vec3 {
-        let mut sum = Vec3::ZERO;
-        for placed in &self.lights {
+        // Both sides are lit alike: turn the normal towards the eye.
+        if n.dot(view) < 0.0 {
+            n = -n;
+        }
+        let mr = s
+            .sample(TextureSlot::MetallicRoughness, &uv)
+            .unwrap_or([1.0; 4]);
+        let occlusion = s
+            .sample(TextureSlot::Occlusion, &uv)
+            .map_or(1.0, |o| 1.0 + material.occlusion_strength() * (o[0] - 1.0));
+        let point_shade = shading::Point {
+            base: color.truncate(),
+            metallic: (material.metallic() * mr[2]).clamp(0.0, 1.0),
+            roughness: (material.roughness() * mr[1]).clamp(0.0, 1.0),
+            occlusion,
+            normal: n,
+            view,
+            tangent: s.frame.map(|(t, _)| t).filter(|t| *t != Vec3::ZERO),
+            layers: material.layers(),
+            transmission: s
+                .sample(TextureSlot::Transmission, &uv)
+                .map_or(1.0, |t| t[0]),
+            clearcoat: s.sample(TextureSlot::Clearcoat, &uv).map_or(1.0, |t| t[0]),
+            sheen: s.linear(TextureSlot::SheenColor, &uv).truncate(),
+        };
+        let mut incoming = vec![(self.light, Vec3::splat(HEAD_LIGHT))];
+        incoming.extend(self.lights.iter().filter_map(|placed| {
             let light = &placed.light;
             let (towards, distance) = match light.kind() {
                 LightKind::Directional => (-placed.direction, 1.0),
                 LightKind::Point | LightKind::Spot { .. } => {
-                    let d = placed.position - p;
+                    let d = placed.position - point;
                     (d.normalize_or_zero(), d.length())
                 }
             };
             let falloff = light.falloff(distance, (-towards).dot(placed.direction));
-            let radiance = Vec3::from(light.color()) * light.intensity() * falloff;
-            sum += radiance * n.dot(towards).abs() * std::f32::consts::FRAC_1_PI;
-        }
-        sum
+            (falloff > 0.0).then(|| {
+                (
+                    towards,
+                    Vec3::from(light.color()) * light.intensity() * falloff,
+                )
+            })
+        }));
+        let lit = shading::shade(&point_shade, self.ambient, &incoming);
+        Some(Fragment {
+            color: neutral(lit.color + glow),
+            alpha: color.w,
+            through: lit.through,
+        })
     }
 }
 
@@ -417,7 +451,12 @@ impl Target {
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss
     )]
-    fn triangle(&mut self, clip: [Vec4; 3], fragment: &dyn Fn(Vec3) -> Option<Vec4>, blend: bool) {
+    fn triangle(
+        &mut self,
+        clip: [Vec4; 3],
+        fragment: &dyn Fn(Vec3) -> Option<Fragment>,
+        blend: bool,
+    ) {
         let (w, h) = (self.width as f32, self.height as f32);
         let screen = clip.map(|c| {
             let ndc = c.truncate() / c.w;
@@ -449,15 +488,21 @@ impl Target {
                 }
                 // Attributes interpolate in 3D, not on the screen.
                 let q = Vec3::new(b0 * inv_w[0], b1 * inv_w[1], b2 * inv_w[2]);
-                let Some(rgba) = fragment(q / (q.x + q.y + q.z)) else {
+                let Some(f) = fragment(q / (q.x + q.y + q.z)) else {
                     continue;
                 };
                 if blend {
-                    let a = rgba.w.clamp(0.0, 1.0);
-                    self.color[i] = (rgba.truncate() * a).extend(a) + self.color[i] * (1.0 - a);
+                    // Each channel keeps the share of what is behind that is
+                    // neither covered nor blocked by the surface.
+                    let a = f.alpha.clamp(0.0, 1.0);
+                    let keep = Vec3::ONE - (Vec3::ONE - f.through.clamp(Vec3::ZERO, Vec3::ONE)) * a;
+                    let old = self.color[i];
+                    let coverage = 1.0 - (keep.x + keep.y + keep.z) / 3.0;
+                    self.color[i] = (f.color * a + old.truncate() * keep)
+                        .extend(coverage + old.w * (1.0 - coverage));
                 } else {
                     self.depth[i] = z;
-                    self.color[i] = rgba.truncate().extend(1.0);
+                    self.color[i] = f.color.extend(1.0);
                 }
             }
         }
