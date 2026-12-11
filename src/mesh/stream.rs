@@ -55,6 +55,8 @@ pub struct StreamStats {
     pub uploaded_bytes: u64,
     /// Chunks still coarser than the view wants.
     pub pending: usize,
+    /// Streamed chunks looked at.
+    pub chunks: usize,
 }
 
 impl LodMesh {
@@ -181,6 +183,7 @@ pub fn stream(
         resident_bytes: used,
         uploaded_bytes: uploaded,
         pending,
+        chunks: wants.len(),
     }
 }
 

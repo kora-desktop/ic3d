@@ -71,7 +71,7 @@ impl LodJobs {
         buffers: &mut [MeshBuffer],
         models: &[Vec<glam::Mat4>],
         view: &crate::pipeline::lod::LodView,
-    ) {
+    ) -> super::refining::Refining {
         #[cfg(feature = "lod")]
         {
             let mut streamed = false;
@@ -88,10 +88,15 @@ impl LodJobs {
                     *buffer = preview.upload(device).with_fingerprint(fingerprint);
                 }
             }
-            if streamed || buffers.iter().any(MeshBuffer::is_streamed) {
-                crate::mesh::stream(device, buffers, models, view, &self.budget);
+            let building = self.pending.iter().filter(|s| s.is_some()).count();
+            if !streamed && !buffers.iter().any(MeshBuffer::is_streamed) {
+                return super::refining::Refining::default();
             }
+            let stats = crate::mesh::stream(device, buffers, models, view, &self.budget);
+            super::refining::Refining::new(building, stats.pending, stats.chunks)
         }
+        #[cfg(not(feature = "lod"))]
+        super::refining::Refining::default()
     }
 }
 
