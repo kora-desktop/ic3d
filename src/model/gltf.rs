@@ -234,11 +234,8 @@ fn check(document: &::gltf::Document) -> Result<(), LoadError> {
         let sourceless = path.starts_with("textures[") && path.ends_with("].source");
         // An accessor without a view reads as zeros, or is filled by Draco.
         let viewless = path.starts_with("accessors[") && path.ends_with("].bufferView");
-        if problem.is_none()
-            && !(extension && error == Invalid::Unsupported)
-            && !sourceless
-            && !viewless
-        {
+        let allowed = (extension && error == Invalid::Unsupported) || sourceless || viewless;
+        if problem.is_none() && !allowed {
             problem = Some(format!("{path}: {error}"));
         }
     });
