@@ -1,6 +1,7 @@
 //! Shadow map pass — depth-only render from the light's perspective.
 
 use crate::pipeline::gpu_types::{InstanceData, Vertex};
+use crate::pipeline::lod::{params_range, LodDraw};
 use crate::pipeline::material::GpuMaterial;
 use iced::wgpu;
 
@@ -180,6 +181,11 @@ pub struct DrawCall<'a> {
     pub instance_buffer: &'a wgpu::Buffer,
     /// Vertices to draw, or indices when `index_buffer` is set.
     pub vertex_count: u32,
+    /// The first index drawn when `index_buffer` is set.
+    pub first_index: u32,
+    /// The level of detail drawn and its morph toward the next coarser one;
+    /// `None` for a mesh without levels.
+    pub lod: Option<LodDraw<'a>>,
     pub instance_range: std::ops::Range<u32>,
 }
 
@@ -191,15 +197,23 @@ impl<'a> DrawCall<'a> {
         self
     }
 
-    /// Bind the colours (or `white`), the material's bind group at group 2
-    /// when given, and the geometry, and draw into `pass`.
+    /// Bind the colours (or `white`), the morph targets and the level from
+    /// `lod_params`, the material's bind group at group 2 when given, and the
+    /// geometry, and draw into `pass`.
     pub fn record(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         white: &wgpu::Buffer,
+        lod_params: &wgpu::Buffer,
         material: Option<&GpuMaterial>,
     ) {
         pass.set_vertex_buffer(2, self.color_buffer.unwrap_or(white).slice(..));
+        // Without levels no vertex morphs, so the vertices stand in for the
+        // targets: they are larger than the targets would be.
+        let targets = self.lod.as_ref().map_or(self.vertex_buffer, |l| l.targets);
+        pass.set_vertex_buffer(3, targets.slice(..));
+        let params = params_range(self.lod.as_ref().map(|l| (l.level, l.weight)));
+        pass.set_vertex_buffer(4, lod_params.slice(params));
         if let Some(material) = material {
             pass.set_bind_group(2, material.bind_group(), &[]);
         }
@@ -214,7 +228,12 @@ impl<'a> DrawCall<'a> {
         match self.index_buffer {
             Some(indices) => {
                 pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..self.vertex_count, 0, self.instance_range.clone());
+                let first = self.first_index;
+                pass.draw_indexed(
+                    first..first + self.vertex_count,
+                    0,
+                    self.instance_range.clone(),
+                );
             }
             None => pass.draw(0..self.vertex_count, self.instance_range.clone()),
         }

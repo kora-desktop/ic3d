@@ -10,7 +10,12 @@
 //!   --adapter-limits  ask for the adapter's limits, not wgpu's defaults
 //!   --zoom F          start closer (F < 1) than the framed view
 //!   --no-cull         draw every chunk, in view or not
+//!   --lod             build levels of detail and draw each chunk at the
+//!                     level the view needs
 //! ```
+//!
+//! `<file>` may be `gen:N`: a generated terrain of N million triangles in 64
+//! tiles, to measure scenes larger than any model at hand.
 //!
 //! Prints one JSON line. Linux only for the memory figures (`/proc/self/status`).
 
@@ -18,11 +23,11 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ic3d::glam::{Mat3, Mat4, Vec3};
-use ic3d::model::{raster, Model};
+use ic3d::model::{raster, Format, Model, ModelPart};
 use ic3d::wgpu;
 use ic3d::{
-    compose_shader, DirectionalLight, InstanceData, MeshBuffer, OrbitCamera, PipelineConfig,
-    RenderPipeline3D, Scene, BLINN_PHONG_WGSL,
+    compose_shader, DirectionalLight, InstanceData, LodMesh, LodView, Mesh, MeshBuffer,
+    OrbitCamera, PipelineConfig, RenderPipeline3D, Scene, Vertex, BLINN_PHONG_WGSL,
 };
 
 struct Args {
@@ -34,6 +39,7 @@ struct Args {
     adapter_limits: bool,
     zoom: f32,
     cull: bool,
+    lod: bool,
 }
 
 fn args() -> Args {
@@ -47,6 +53,7 @@ fn args() -> Args {
         adapter_limits: false,
         zoom: 1.0,
         cull: true,
+        lod: false,
     };
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -61,6 +68,7 @@ fn args() -> Args {
             "--adapter-limits" => out.adapter_limits = true,
             "--zoom" => out.zoom = it.next().and_then(|v| v.parse().ok()).unwrap_or(1.0),
             "--no-cull" => out.cull = false,
+            "--lod" => out.lod = true,
             _ => out.path = PathBuf::from(a),
         }
     }
@@ -129,7 +137,12 @@ fn main() {
     let mut report = vec![format!("\"file\":{:?}", args.path.display().to_string())];
 
     let t = Instant::now();
-    let model = match Model::load(&args.path) {
+    let generated = args.path.to_str().and_then(|p| p.strip_prefix("gen:"));
+    let loaded = match generated {
+        Some(millions) => Ok(terrain(millions.parse().unwrap_or(1.0))),
+        None => Model::load(&args.path),
+    };
+    let model = match loaded {
         Ok(m) => m,
         Err(e) => {
             println!("{{{},\"error\":{:?}}}", report.join(","), e.to_string());
@@ -145,6 +158,21 @@ fn main() {
         model.parts().len()
     ));
     report.push(format!("\"rss_after_load_mib\":{:.0}", mib("VmRSS")));
+
+    // Levels come from the shared mesh: barycentric UVs unshare it.
+    let lods = args.lod.then(|| {
+        let t = Instant::now();
+        let lods: Vec<LodMesh> = model.parts().iter().map(|p| p.mesh().lod()).collect();
+        report.push(format!("\"lod_build_ms\":{:.0}", ms(t.elapsed())));
+        report.push(format!(
+            "\"lod_coarsest_triangles\":{}",
+            lods.iter()
+                .map(LodMesh::coarsest_triangle_count)
+                .sum::<usize>()
+        ));
+        report.push(format!("\"rss_after_lod_mib\":{:.0}", mib("VmRSS")));
+        lods
+    });
 
     // A viewer keeps a copy with barycentric UVs for its wireframe.
     let t = Instant::now();
@@ -164,13 +192,64 @@ fn main() {
     report.push(format!("\"rss_ready_mib\":{:.0}", mib("VmRSS")));
 
     if args.gpu {
-        gpu_frames(&args, &model, &mut report);
+        gpu_frames(&args, &model, lods.as_deref(), &mut report);
     }
     report.push(format!("\"peak_rss_mib\":{:.0}", mib("VmHWM")));
     println!("{{{}}}", report.join(","));
 }
 
-fn gpu_frames(args: &Args, model: &Model, report: &mut Vec<String>) {
+/// A rolling terrain of about `millions` million triangles in 8 × 8 tiles,
+/// each an indexed grid.
+fn terrain(millions: f64) -> Model {
+    const TILES: usize = 8;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let n = ((millions * 1e6 / (TILES * TILES * 2) as f64).sqrt() as usize).max(2);
+    let tile_size = 10.0_f32;
+    let height =
+        |x: f32, z: f32| (x * 0.9).sin() * (z * 0.7).cos() * 0.8 + (x * 4.1 + z * 3.3).sin() * 0.08;
+    let mut parts = Vec::new();
+    for tz in 0..TILES {
+        for tx in 0..TILES {
+            let mut vertices = Vec::with_capacity((n + 1) * (n + 1));
+            #[allow(clippy::cast_precision_loss)]
+            for j in 0..=n {
+                for i in 0..=n {
+                    let x = (tx as f32 + i as f32 / n as f32) * tile_size;
+                    let z = (tz as f32 + j as f32 / n as f32) * tile_size;
+                    let e = 1e-3;
+                    let normal = Vec3::new(
+                        height(x - e, z) - height(x + e, z),
+                        2.0 * e,
+                        height(x, z - e) - height(x, z + e),
+                    )
+                    .normalize();
+                    vertices.push(Vertex {
+                        pos: [x, height(x, z), z],
+                        normal: normal.into(),
+                        uv: [i as f32 / n as f32, j as f32 / n as f32],
+                    });
+                }
+            }
+            let mut indices = Vec::with_capacity(n * n * 6);
+            #[allow(clippy::cast_possible_truncation)]
+            for j in 0..n {
+                for i in 0..n {
+                    let a = (j * (n + 1) + i) as u32;
+                    let b = a + 1;
+                    let c = a + (n + 1) as u32;
+                    let d = c + 1;
+                    indices.extend([a, c, b, b, c, d]);
+                }
+            }
+            let count = vertices.len();
+            let mesh = Mesh::indexed(vertices, indices, format!("tile {tx},{tz}"));
+            parts.push(ModelPart::new(mesh, None, None, count));
+        }
+    }
+    Model::new(Format::Obj, parts, Vec::new(), Vec::new(), Vec::new())
+}
+
+fn gpu_frames(args: &Args, model: &Model, lods: Option<&[LodMesh]>, report: &mut Vec<String>) {
     let Some((device, queue, adapter)) = device(args.adapter_limits) else {
         report.push("\"gpu\":\"no Vulkan adapter\"".into());
         return;
@@ -207,11 +286,14 @@ fn gpu_frames(args: &Args, model: &Model, report: &mut Vec<String>) {
 
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let t = Instant::now();
-    let meshes: Vec<MeshBuffer> = model
-        .parts()
-        .iter()
-        .map(|p| p.mesh().upload(&device))
-        .collect();
+    let meshes: Vec<MeshBuffer> = match lods {
+        Some(lods) => lods.iter().map(|l| l.upload(&device)).collect(),
+        None => model
+            .parts()
+            .iter()
+            .map(|p| p.mesh().upload(&device))
+            .collect(),
+    };
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     let upload = t.elapsed();
     if let Some(e) = pollster::block_on(scope.pop()) {
@@ -241,6 +323,7 @@ fn gpu_frames(args: &Args, model: &Model, report: &mut Vec<String>) {
     let mut cpu = Vec::new();
     let mut frame = Vec::new();
     let mut drawn = Vec::new();
+    let mut triangles = Vec::new();
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     for _ in 0..args.frames {
         let t = Instant::now();
@@ -277,11 +360,18 @@ fn gpu_frames(args: &Args, model: &Model, report: &mut Vec<String>) {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         // As the scene widget does: every chunk casts shadows, chunks in view draw.
         let view_projection = Mat4::from_cols_array_2d(&scene.uniforms.view_projection);
+        #[allow(clippy::cast_precision_loss)]
+        let lod_view = LodView::new(view_projection, eye, h as f32).cull(args.cull);
         let mut casters = Vec::new();
         let mut draws = Vec::new();
         #[allow(clippy::cast_possible_truncation)]
         for (i, (m, t)) in meshes.iter().zip(&transforms).enumerate() {
             let range = i as u32..i as u32 + 1;
+            if lods.is_some() {
+                casters.extend(pipeline.draw_lod(m, range.clone(), &lod_view.cull(false), &[*t]));
+                draws.extend(pipeline.draw_lod(m, range, &lod_view, &[*t]));
+                continue;
+            }
             casters.extend(pipeline.draw_all(m, range.clone()));
             if args.cull {
                 draws.extend(pipeline.draw_visible(m, range, view_projection, &[*t]));
@@ -290,6 +380,12 @@ fn gpu_frames(args: &Args, model: &Model, report: &mut Vec<String>) {
             }
         }
         drawn.push(draws.len());
+        triangles.push(
+            draws
+                .iter()
+                .map(|d| d.vertex_count as usize / 3)
+                .sum::<usize>(),
+        );
         pipeline.render_with_casters(&mut encoder, &view, (0, 0, w, h), &casters, &draws, None);
         drop((casters, draws));
         cpu.push(ms(t.elapsed()));
@@ -314,6 +410,12 @@ fn gpu_frames(args: &Args, model: &Model, report: &mut Vec<String>) {
         "\"chunks_drawn_min\":{},\"chunks_drawn_max\":{}",
         drawn.iter().min().unwrap_or(&0),
         drawn.iter().max().unwrap_or(&0)
+    ));
+    triangles.sort_unstable();
+    report.push(format!(
+        "\"triangles_drawn_p50\":{},\"triangles_drawn_max\":{}",
+        triangles.get(triangles.len() / 2).unwrap_or(&0),
+        triangles.last().unwrap_or(&0)
     ));
     report.push(format!(
         "\"frame_ms_p50\":{:.2},\"frame_ms_p95\":{:.2},\"cpu_ms_p50\":{:.2}",

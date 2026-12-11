@@ -17,6 +17,11 @@ struct VertexIn {
 
     // Vertex colour as sRGB bytes; white when the mesh has none.
     @location(11) color: vec4<f32>,
+
+    // Level of detail: the morph target (xyz) and the level the vertex last
+    // appears in (w); the draw's level (x, -1 for none) and morph weight (y).
+    @location(12) morph: vec4<f32>,
+    @location(13) lod: vec4<f32>,
 }
 
 // ic3d: Standard vertex output

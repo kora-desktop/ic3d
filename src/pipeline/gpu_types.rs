@@ -16,6 +16,31 @@ pub(crate) const COLOR_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexB
     }],
 };
 
+/// Level-of-detail morph targets at slot 3, one per vertex: where the vertex
+/// moves to as its level fades into the next coarser one (`xyz`), and the
+/// level it last appears in (`w`, -1 for none), read at `@location(12)`.
+pub(crate) const MORPH_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: 16,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &[wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x4,
+        offset: 0,
+        shader_location: 12,
+    }],
+};
+
+/// The draw's level and morph weight at slot 4, read at `@location(13)`:
+/// stride 0, so every instance reads the one entry bound for the draw.
+pub(crate) const LOD_PARAMS_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: 0,
+    step_mode: wgpu::VertexStepMode::Instance,
+    attributes: &[wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x4,
+        offset: 0,
+        shader_location: 13,
+    }],
+};
+
 /// Per-vertex data: position + normal + UV.
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 #[repr(C)]

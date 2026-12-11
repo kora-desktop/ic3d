@@ -6,10 +6,16 @@ mod cone;
 mod cube;
 mod cylinder;
 mod hex_column;
+#[cfg(feature = "lod")]
+mod lod;
+pub(crate) mod lod_level;
 mod plane;
 mod sphere;
 pub mod svg;
 mod torus;
+
+#[cfg(feature = "lod")]
+pub use lod::LodMesh;
 
 use crate::pipeline::gpu_types::Vertex;
 use iced::wgpu;
@@ -217,6 +223,14 @@ impl Mesh {
             vertex_count: self.vertex_count(),
             fingerprint: self.fingerprint,
         }
+    }
+
+    /// Build levels of detail for this mesh (see [`LodMesh`]). Slow for a
+    /// large mesh: draw the mesh itself first and build this on a worker.
+    #[cfg(feature = "lod")]
+    #[must_use]
+    pub fn lod(&self) -> LodMesh {
+        LodMesh::build(self)
     }
 
     /// Create a mirrored copy of this mesh along the Y axis.
