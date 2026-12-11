@@ -33,7 +33,10 @@ To change the set, edit `conformance/sources.json`. Then run `python3 scripts/co
 | `KHR_animation_pointer` | node transforms, weights and visibility; material colour, metallic, roughness, emissive, alpha cutoff and texture transforms; light colour, intensity, range and cones (other paths listed) | - | - | - |
 | Quantized and sparse accessors, `KHR_mesh_quantization` | yes | - | - | - |
 | `EXT_mesh_gpu_instancing`, `KHR_node_visibility` | yes | - | - | - |
-| Transmission, volume, clearcoat, sheen, iridescence, anisotropy, specular, dispersion, spec-gloss | base colour only (listed) | - | - | - |
+| Metallic-roughness and occlusion textures | yes | - | - | - |
+| IOR, specular, transmission, volume, clearcoat, sheen, iridescence, anisotropy, dispersion | yes, approximated (below) | - | - | - |
+| Spec-gloss (`KHR_materials_pbrSpecularGlossiness`) | converted to metal-rough; textured values by their averages | - | - | - |
+| `KHR_materials_scatter` | drawn as a solid surface (listed) | - | - | - |
 | `KHR_lights_punctual` | directional, point and spot lights add to the viewer's light | - | - | - |
 | The file's cameras | `Model::cameras`, `raster::render_camera`; the thumbnail frames the model itself | - | - | - |
 | Draco (`KHR_draco_mesh_compression`) | yes, with `draco-core` (Rust) | - | - | - |
@@ -41,4 +44,10 @@ To change the set, edit `conformance/sources.json`. Then run `python3 scripts/co
 | KTX2 / Basis Universal (`KHR_texture_basisu`, ETC1S and UASTC) | yes, with `basis_transcoder` (the reference C++ transcoder, built by `cc`) | - | - | - |
 | Any other required extension | refused with "it uses …, which this viewer can't show yet" | - | - | - |
 
-Occlusion and metallic-roughness textures are read by no drawer yet.
+## How the CPU rasteriser shades
+
+`model::shading` follows the glTF sample viewer's BRDF: GGX with Smith visibility, Lambert diffuse and Schlick Fresnel, lit by a neutral studio environment (a bright sky over a darker floor and one soft key light), a light near the eye and the file's lights, then tone mapped with Khronos PBR Neutral. A still does not need the full cost, so some parts are cheap stand-ins:
+
+- The environment is analytic. Its blur by roughness and the split-sum term (Karis's fit) are approximations of a prefiltered map.
+- Transmission shows what is behind the surface without bending it, tinted by the base colour and the volume's attenuation; rough glass adds some of the room's light. Dispersion does not split colours.
+- Sheen and iridescence use fitted curves; anisotropy bends the reflection along its direction.
