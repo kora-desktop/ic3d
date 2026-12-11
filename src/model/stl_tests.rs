@@ -24,3 +24,20 @@ fn binary_stl_reads_too() {
     assert_eq!(model.stats().triangles, 1);
     assert_eq!(model.stats().vertices, 3);
 }
+
+#[test]
+fn binary_stl_facet_colours_are_kept() {
+    let mut bytes = vec![0_u8; 80];
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    for f in [
+        0.0_f32, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+    ] {
+        bytes.extend_from_slice(&f.to_le_bytes());
+    }
+    // VisCAM: bit 15 set, red in bits 10 to 14.
+    bytes.extend_from_slice(&(0x8000_u16 | (31 << 10)).to_le_bytes());
+    let model = Model::from_bytes(&bytes, Format::Stl, None).unwrap();
+    let colors = model.parts()[0].colors().unwrap();
+    assert_eq!(colors.len(), 3);
+    assert_eq!(colors[0], [1.0, 0.0, 0.0, 1.0]);
+}

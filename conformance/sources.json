@@ -1,0 +1,39 @@
+{
+ "khronos": {
+  "repo": "KhronosGroup/glTF-Sample-Assets",
+  "commit": "e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea",
+  "also_gltf": ["Box", "BoxTextured", "Duck", "DamagedHelmet", "SimpleSkin"]
+ },
+ "files": [
+  {"id": "stanford/bunny", "main": "bunny/reconstruction/bun_zipper.ply", "licence": "Stanford 3D Scanning Repository terms", "tags": ["ply", "ascii", "scan"],
+   "url": "http://graphics.stanford.edu/pub/3Dscanrep/bunny.tar.gz", "archive": "tar.gz", "members": ["bunny/reconstruction/bun_zipper.ply"]},
+  {"id": "stanford/dragon", "main": "dragon_recon/dragon_vrip.ply", "licence": "Stanford 3D Scanning Repository terms", "tags": ["ply", "ascii", "scan", "large"],
+   "url": "http://graphics.stanford.edu/pub/3Dscanrep/dragon/dragon_recon.tar.gz", "archive": "tar.gz", "members": ["dragon_recon/dragon_vrip.ply"]},
+  {"id": "stanford/happy", "main": "happy_recon/happy_vrip.ply", "licence": "Stanford 3D Scanning Repository terms", "tags": ["ply", "ascii", "scan", "large"],
+   "url": "http://graphics.stanford.edu/pub/3Dscanrep/happy/happy_recon.tar.gz", "archive": "tar.gz", "members": ["happy_recon/happy_vrip.ply"]},
+  {"id": "stanford/armadillo", "main": "Armadillo.ply", "licence": "Stanford 3D Scanning Repository terms", "tags": ["ply", "binary", "scan"],
+   "url": "http://graphics.stanford.edu/pub/3Dscanrep/armadillo/Armadillo.ply.gz", "archive": "gz", "members": ["Armadillo.ply"]},
+  {"id": "open3d/fragment", "main": "fragment.ply", "licence": "MIT (Open3D test data)", "tags": ["ply", "binary", "point cloud", "colours", "normals"],
+   "url": "https://github.com/isl-org/open3d_downloads/releases/download/20220201-data/fragment.ply"},
+  {"id": "crane/spot", "main": "spot/spot_triangulated.obj", "licence": "CC0-1.0", "tags": ["obj", "uv"],
+   "url": "https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/spot.zip", "archive": "zip", "members": ["spot/spot_triangulated.obj", "spot/spot_texture.png"]},
+  {"id": "crane/spot-quads", "main": "spot/spot_quadrangulated.obj", "licence": "CC0-1.0", "tags": ["obj", "quads"],
+   "url": "https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/spot.zip", "archive": "zip", "members": ["spot/spot_quadrangulated.obj"]},
+  {"id": "mcguire/cornell-box", "main": "CornellBox-Original.obj", "licence": "CC-BY-3.0 (McGuire Computer Graphics Archive)", "tags": ["obj", "mtl", "groups"],
+   "url": "https://casual-effects.com/g3d/data10/common/model/CornellBox/CornellBox.zip", "archive": "zip", "members": ["CornellBox-Original.obj", "CornellBox-Original.mtl"]},
+  {"id": "mcguire/cornell-box-sphere", "main": "CornellBox-Sphere.obj", "licence": "CC-BY-3.0 (McGuire Computer Graphics Archive)", "tags": ["obj", "mtl", "groups"],
+   "url": "https://casual-effects.com/g3d/data10/common/model/CornellBox/CornellBox.zip", "archive": "zip", "members": ["CornellBox-Sphere.obj", "CornellBox-Sphere.mtl"]},
+  {"id": "jacobson/cow", "main": "cow.obj", "licence": "Viewpoint / Sun Microsystems (research use)", "tags": ["obj"],
+   "url": "https://raw.githubusercontent.com/alecjacobson/common-3d-test-models/8a4f8642acaf43f9cd7b67858a1502e1055ef202/data/cow.obj"},
+  {"id": "jacobson/suzanne", "main": "suzanne.obj", "licence": "Blender (GPL-2.0-or-later)", "tags": ["obj"],
+   "url": "https://raw.githubusercontent.com/alecjacobson/common-3d-test-models/8a4f8642acaf43f9cd7b67858a1502e1055ef202/data/suzanne.obj"},
+  {"id": "jacobson/xyzrgb-dragon", "main": "xyzrgb_dragon.obj", "licence": "Stanford 3D Scanning Repository terms", "tags": ["obj", "large"],
+   "url": "https://raw.githubusercontent.com/alecjacobson/common-3d-test-models/8a4f8642acaf43f9cd7b67858a1502e1055ef202/data/xyzrgb_dragon.obj"},
+  {"id": "creativetools/3dbenchy", "main": "3DBenchy.stl", "licence": "CC-BY-ND-4.0", "tags": ["stl", "binary"],
+   "url": "https://raw.githubusercontent.com/CreativeTools/3DBenchy/b542785f9642ab39db8a778a0ccc934b3ebd829a/Single-part/3DBenchy.stl"},
+  {"id": "burkardt/sphere-stl", "main": "sphere.stl", "licence": "LGPL (John Burkardt data sets)", "tags": ["stl", "ascii"],
+   "url": "https://people.sc.fsu.edu/~jburkardt/data/stla/sphere.stl"},
+  {"id": "burkardt/airplane-ply", "main": "airplane.ply", "licence": "LGPL (John Burkardt data sets)", "tags": ["ply", "ascii"],
+   "url": "https://people.sc.fsu.edu/~jburkardt/data/ply/airplane.ply"}
+ ]
+}
