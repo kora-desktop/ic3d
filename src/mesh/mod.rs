@@ -6,10 +6,20 @@ mod cone;
 mod cube;
 mod cylinder;
 mod hex_column;
+#[cfg(feature = "lod")]
+mod lod;
+pub(crate) mod lod_level;
 mod plane;
 mod sphere;
+#[cfg(feature = "lod")]
+mod stream;
 pub mod svg;
 mod torus;
+
+#[cfg(feature = "lod")]
+pub use lod::LodMesh;
+#[cfg(feature = "lod")]
+pub use stream::{stream, StreamBudget, StreamStats};
 
 use crate::pipeline::gpu_types::Vertex;
 use iced::wgpu;
@@ -216,7 +226,25 @@ impl Mesh {
             chunks,
             vertex_count: self.vertex_count(),
             fingerprint: self.fingerprint,
+            #[cfg(feature = "lod")]
+            source: None,
         }
+    }
+
+    /// Build levels of detail for this mesh (see [`LodMesh`]). Slow for a
+    /// large mesh: draw the mesh itself first and build this on a worker.
+    #[cfg(feature = "lod")]
+    #[must_use]
+    pub fn lod(&self) -> LodMesh {
+        LodMesh::build(self)
+    }
+
+    /// A rough copy of about `triangles` triangles, quick to make from any
+    /// mesh (vertices merged on a grid), to show while [`Self::lod`] runs.
+    #[cfg(feature = "lod")]
+    #[must_use]
+    pub fn preview(&self, triangles: usize) -> Mesh {
+        lod::preview(self, triangles)
     }
 
     /// Create a mirrored copy of this mesh along the Y axis.
@@ -613,9 +641,29 @@ pub struct MeshBuffer {
     chunks: Vec<chunk::GpuChunk>,
     vertex_count: u32,
     fingerprint: u64,
+    /// The levels a streamed mesh uploads from.
+    #[cfg(feature = "lod")]
+    source: Option<LodMesh>,
 }
 
 impl MeshBuffer {
+    /// The same buffer standing in for the mesh with `fingerprint`.
+    #[cfg(feature = "lod")]
+    #[must_use]
+    pub(crate) fn with_fingerprint(mut self, fingerprint: u64) -> Self {
+        self.fingerprint = fingerprint;
+        self
+    }
+
+    /// Whether [`stream`] manages this buffer's levels.
+    #[must_use]
+    pub fn is_streamed(&self) -> bool {
+        #[cfg(feature = "lod")]
+        return self.source.is_some();
+        #[cfg(not(feature = "lod"))]
+        false
+    }
+
     /// The most triangles one chunk holds: small enough to skip the parts of
     /// a large model that are off screen, large enough to keep draws few.
     pub const CHUNK_TRIANGLES: usize = chunk::CHUNK_TRIANGLES;

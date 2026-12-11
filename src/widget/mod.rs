@@ -80,6 +80,7 @@
 //! }
 //! ```
 
+mod lod_jobs;
 mod program;
 mod render;
 mod types;

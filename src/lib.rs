@@ -31,6 +31,8 @@ pub use light::{DirectionalLight, Light, PointLight, SpotLight};
 
 // ── Re-exports: mesh ──
 pub use mesh::svg;
+#[cfg(feature = "lod")]
+pub use mesh::{stream, LodMesh, StreamBudget, StreamStats};
 pub use mesh::{Mesh, MeshBuffer, MeshBuilder};
 
 // ── Re-exports: transform ──
@@ -53,6 +55,7 @@ pub use pipeline::gpu_types::{
     GpuLight, InstanceData, SceneUniforms, Vertex, LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_POINT,
     LIGHT_TYPE_SPOT, MAX_LIGHTS,
 };
+pub use pipeline::lod::{LodDraw, LodView};
 pub use pipeline::material::{GpuMaterial, Material, MaterialSlot, MaterialTexture};
 pub use pipeline::post_process::PostProcessPass;
 pub use pipeline::render_pipeline::{PipelineConfig, RenderPipeline3D};
@@ -61,6 +64,7 @@ pub use pipeline::shaders::{
     SHADOW_PCF_WGSL, STANDARD_VS_WGSL, VERTEX_IO_WGSL,
 };
 pub use pipeline::shadow::{DrawCall, ShadowPass};
+pub use pipeline::texture_stream::{stream_textures, StreamedTexture, TextureBudget, TextureStats};
 pub use pipeline::utils::compose_shader;
 
 // ── Re-exports: debug (feature-gated) ──

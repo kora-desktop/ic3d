@@ -3,14 +3,16 @@
 //! These implement iced's `shader::Primitive` and `shader::Pipeline` traits.
 //! Not part of the public API — consumers use [`Scene3DProgram`](super::Scene3DProgram).
 
+use super::lod_jobs::LodJobs;
 use super::types::MeshDrawGroup;
 use crate::mesh::{Mesh, MeshBuffer};
+use crate::pipeline::lod::LodView;
 use crate::pipeline::material::{GpuMaterial, Material};
 use crate::pipeline::render_pipeline::{PipelineConfig, RenderPipeline3D};
 use crate::pipeline::shaders::BLINN_PHONG_WGSL;
 use crate::pipeline::utils::compose_shader;
 use crate::scene::builder::SceneData;
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
 use iced::Rectangle;
@@ -103,8 +105,25 @@ impl shader::Primitive for Scene3DPrimitive {
 
         // Upload mesh buffers if needed (group count or per-mesh vertex count changed).
         if meshes_changed(&pipeline.mesh_buffers, &self.draws) {
-            pipeline.mesh_buffers = self.draws.iter().map(|d| d.mesh.upload(device)).collect();
+            pipeline.mesh_buffers = pipeline.lod_jobs.upload(device, &self.draws);
         }
+        let models: Vec<Vec<Mat4>> = self
+            .draws
+            .iter()
+            .map(|d| {
+                d.instances
+                    .iter()
+                    .map(|i| Mat4::from_cols_array_2d(&i.model))
+                    .collect()
+            })
+            .collect();
+        let view_projection = Mat4::from_cols_array_2d(&self.scene.uniforms.view_projection);
+        let eye = Vec3::from(self.scene.uniforms.camera_position);
+        #[allow(clippy::cast_precision_loss)]
+        let view = LodView::new(view_projection, eye, size.height as f32);
+        pipeline
+            .lod_jobs
+            .update(device, &mut pipeline.mesh_buffers, &models, &view);
         pipeline.materials.resize_with(self.draws.len(), || None);
         for (group, slot) in self.draws.iter().zip(&mut pipeline.materials) {
             let same = match (&group.material, &*slot) {
@@ -154,8 +173,13 @@ impl shader::Primitive for Scene3DPrimitive {
         target: &wgpu::TextureView,
         clip_bounds: &Rectangle<u32>,
     ) {
-        // Every chunk casts shadows; only the chunks in view are drawn.
+        // Every chunk casts shadows; only the chunks in view are drawn. Both
+        // at the level the camera's view needs.
         let view_projection = Mat4::from_cols_array_2d(&self.scene.uniforms.view_projection);
+        let eye = Vec3::from(self.scene.uniforms.camera_position);
+        #[allow(clippy::cast_precision_loss)]
+        let view = LodView::new(view_projection, eye, clip_bounds.height as f32);
+        let casters_view = view.cull(false);
         let mut offset = 0_u32;
         let mut casters = Vec::new();
         let mut draws = Vec::new();
@@ -174,10 +198,13 @@ impl shader::Primitive for Scene3DPrimitive {
                 .iter()
                 .map(|i| Mat4::from_cols_array_2d(&i.model))
                 .collect();
-            casters.extend(pipeline.renderer.draw_all(mesh_buf, range.clone()));
-            let visible = pipeline
-                .renderer
-                .draw_visible(mesh_buf, range, view_projection, &models);
+            casters.extend(pipeline.renderer.draw_lod(
+                mesh_buf,
+                range.clone(),
+                &casters_view,
+                &models,
+            ));
+            let visible = pipeline.renderer.draw_lod(mesh_buf, range, &view, &models);
             draws.extend(visible.into_iter().map(|d| match material {
                 Some(m) => d.with_material(m),
                 None => d,
@@ -237,6 +264,7 @@ impl shader::Primitive for Scene3DPrimitive {
 pub(crate) struct Scene3DPipeline {
     pub(super) renderer: RenderPipeline3D,
     pub(super) mesh_buffers: Vec<MeshBuffer>,
+    pub(super) lod_jobs: LodJobs,
     // The uploaded material of each draw group, keyed by its Arc.
     pub(super) materials: Vec<Option<(Arc<Material>, GpuMaterial)>>,
     pub(super) overlay_mesh_buffers: Vec<MeshBuffer>,
@@ -316,6 +344,7 @@ impl shader::Pipeline for Scene3DPipeline {
         Self {
             renderer,
             mesh_buffers: Vec::new(),
+            lod_jobs: LodJobs::default(),
             materials: Vec::new(),
             overlay_mesh_buffers: Vec::new(),
             custom_uniform_buffer,
