@@ -155,3 +155,34 @@ fn double_sided_draws_back_faces() {
     let two_sided = [toward, away].map(|r| drawn(centre_pixel(&plane, Some(&both), r)));
     assert_eq!(two_sided, [true, true]);
 }
+
+/// Compile `fragment` with the engine preludes on the device, failing on any
+/// validation error.
+fn validate(fragment: &str) {
+    let (device, _) = gpu_helper::gpu();
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let _ = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("validated shader"),
+        source: wgpu::ShaderSource::Wgsl(compose_shader(fragment).into()),
+    });
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        panic!("{e}");
+    }
+}
+
+#[test]
+fn the_shaders_validate_with_pbr_lighting() {
+    validate(BLINN_PHONG_WGSL);
+    validate(
+        "@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    let view = normalize(scene.camera_position - in.world_pos);
+    let s = material_surface(in, normalize(in.world_normal), view);
+    var color = material_environment_light(s, scene.ambient);
+    for (var i = 0u; i < scene.light_count; i++) {
+        color += material_light(s, normalize(-lights[i].direction), lights[i].color);
+    }
+    return vec4(color, material_alpha(s));
+}",
+    );
+}

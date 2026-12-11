@@ -39,5 +39,24 @@ fn material_uniforms_carry_the_cutoff() {
 
 #[test]
 fn uniforms_match_the_wgsl_size() {
-    assert_eq!(std::mem::size_of::<MaterialUniforms>(), 32);
+    assert_eq!(std::mem::size_of::<MaterialUniforms>(), 96);
+}
+
+#[test]
+fn pbr_values_reach_the_uniforms() {
+    let m = Material::new([1.0; 4])
+        .with_finish(1.0, 0.25)
+        .with_emissive([0.5, 0.0, 0.0])
+        .with_transmission(0.75, 1.33, 0.5)
+        .with_clearcoat(1.0, 0.1)
+        .with_sheen([0.2, 0.3, 0.4], 0.6, 0.9);
+    assert_eq!(m.finish(), (1.0, 0.25));
+    assert_eq!(m.emissive(), [0.5, 0.0, 0.0]);
+    let u = m.uniforms();
+    assert_eq!(u.finish, [1.0, 0.25, 0.75, 1.33]);
+    assert_eq!(u.emissive, [0.5, 0.0, 0.0, 0.0]);
+    assert_eq!(u.coat, [1.0, 0.1, 0.6, 0.5]);
+    assert_eq!(u.sheen, [0.2, 0.3, 0.4, 0.9]);
+    // A plain material is a rough dielectric.
+    assert_eq!(Material::default().finish(), (0.0, 1.0));
 }
