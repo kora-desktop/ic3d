@@ -2,11 +2,22 @@
 //! vertex colours. A file of points alone shows each as a small solid.
 
 use super::picture::srgb_to_linear;
+use super::ply_binary::{self, Raw};
 use super::{indexed, Format, LoadError, Model, ModelMaterial, ModelPart};
 use ply_rs_bw::parser::Parser;
 use ply_rs_bw::ply::{DefaultElement, Property};
 
 pub(super) fn read(bytes: &[u8]) -> Result<Model, LoadError> {
+    let raw = if ply_binary::is_binary(bytes) {
+        ply_binary::read(bytes)?
+    } else {
+        ascii(bytes)?
+    };
+    build(raw)
+}
+
+/// An ASCII file, through a general PLY parser.
+fn ascii(bytes: &[u8]) -> Result<Raw, LoadError> {
     let mut cursor = std::io::Cursor::new(bytes);
     let ply = Parser::<DefaultElement>::new()
         .read_ply(&mut cursor)
@@ -32,7 +43,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Model, LoadError> {
         if let (Some(r), Some(g), Some(b)) = (get("red", "r"), get("green", "g"), get("blue", "b"))
         {
             let a = get("alpha", "a").unwrap_or(1.0);
-            colors.push([srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), a]);
+            colors.push([r, g, b, a]);
         }
     }
     let mut indices = Vec::new();
@@ -47,7 +58,31 @@ pub(super) fn read(bytes: &[u8]) -> Result<Model, LoadError> {
             indices.extend_from_slice(&[list[0], list[i], list[i + 1]]);
         }
     }
-    let colored = colors.len() == positions.len();
+    Ok(Raw {
+        positions,
+        normals,
+        colors,
+        indices,
+    })
+}
+
+/// The model of what a file held.
+fn build(raw: Raw) -> Result<Model, LoadError> {
+    let Raw {
+        positions,
+        normals,
+        mut colors,
+        indices,
+    } = raw;
+    for c in &mut colors {
+        *c = [
+            srgb_to_linear(c[0]),
+            srgb_to_linear(c[1]),
+            srgb_to_linear(c[2]),
+            c[3],
+        ];
+    }
+    let colored = !colors.is_empty() && colors.len() == positions.len();
     if indices.is_empty() {
         let listed = indexed::sequence(positions.len());
         let mut part = ModelPart::new(
