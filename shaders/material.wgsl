@@ -18,6 +18,8 @@ struct MaterialUniforms {
     attenuation: vec4<f32>,
     // x: film ior, y: film thickness (nm), z: anisotropy, w: its rotation.
     film: vec4<f32>,
+    // rgb: scatter colour, a: share of light scattered.
+    scatter: vec4<f32>,
     // Each slot's UV transform as two rows; the first row's w is 1 when the
     // slot has a texture.
     uv: array<vec4<f32>, 16>,
@@ -80,7 +82,8 @@ fn material_shade(in: VertexOut) -> vec4<f32> {
     var lit = material_environment_light(s, scene.ambient);
     for (var i = 0u; i < scene.light_count; i++) {
         let incoming = material_incoming(lights[i], in.world_pos);
-        lit += material_light(s, incoming.xyz, vec3(incoming.w) * lights[i].color);
+        let radiance = vec3(incoming.w) * lights[i].color;
+        lit += material_light(s, incoming.xyz, radiance) + material_subsurface(s, incoming.xyz, radiance);
     }
     let color = material_tone_map(lit + s.glow);
     let through = material_through(s);
@@ -277,7 +280,9 @@ fn material_environment_light(s: MaterialSurface, ambient: f32) -> vec3<f32> {
     let irradiance = material_environment(n, 1.0) * ambient;
     let diffuse = s.base * (1.0 - s.metallic);
     var color = material_environment(reflected, reflect_rough) * ambient * (s.f0 * ab.x + s.f90 * ab.y) * s.occlusion;
-    color += diffuse * irradiance * (vec3(1.0) - fresnel) * (1.0 - s.transmission) * s.occlusion;
+    let scatter = material_scatter(s);
+    color += diffuse * irradiance * (vec3(1.0) - fresnel) * (1.0 - s.transmission) * (1.0 - scatter) * s.occlusion;
+    color += material.scatter.rgb * scatter * irradiance * (vec3(1.0) - fresnel) * s.occlusion;
     // Rough glass frosts: some of the room's light spreads through it.
     color += material_volume_tint(s) * irradiance * s.transmission * s.roughness * 0.5;
 
@@ -306,7 +311,8 @@ fn material_light(s: MaterialSurface, dir: vec3<f32>, radiance: vec3<f32>) -> ve
     let n_h = dot(s.normal, h);
     let f = material_schlick(s.f0, s.f90, max(dot(s.view, h), 0.0));
     let spec = f * material_ggx(n_h, s.n_v, n_l, s.roughness);
-    let diffuse = (vec3(1.0) - f) * s.base * (1.0 - s.metallic) / MATERIAL_PI * (1.0 - s.transmission);
+    let diffuse = (vec3(1.0) - f) * s.base * (1.0 - s.metallic) / MATERIAL_PI * (1.0 - s.transmission)
+        * (1.0 - material_scatter(s));
     var color = (diffuse + spec) * radiance * n_l;
 
     if max(s.sheen.r, max(s.sheen.g, s.sheen.b)) > 0.0 {
@@ -320,6 +326,23 @@ fn material_light(s: MaterialSurface, dir: vec3<f32>, radiance: vec3<f32>) -> ve
         color = color * (1.0 - fc) + vec3(fl * material_ggx(n_h, s.n_v, n_l, cr) * s.clearcoat * n_l) * radiance;
     }
     return color;
+}
+
+// The share of light that scatters under the surface.
+fn material_scatter(s: MaterialSurface) -> f32 {
+    return clamp(material.scatter.a, 0.0, 1.0) * (1.0 - s.metallic);
+}
+
+// Scattered light from one light: wrapped past the terminator, and glowing
+// through where the light is behind (as `subsurface` in the CPU shading).
+fn material_subsurface(s: MaterialSurface, dir: vec3<f32>, radiance: vec3<f32>) -> vec3<f32> {
+    let scatter = material_scatter(s);
+    if scatter <= 0.0 {
+        return vec3(0.0);
+    }
+    let wrapped = max((dot(s.normal, dir) + 0.5) / 1.5, 0.0);
+    let behind = pow(max(dot(s.view, -dir), 0.0), 4.0) * 0.5;
+    return material.scatter.rgb * scatter * radiance * (wrapped / MATERIAL_PI + behind);
 }
 
 // The share of what is behind that shows through, per channel.

@@ -39,7 +39,7 @@ fn material_uniforms_carry_the_cutoff() {
 
 #[test]
 fn uniforms_match_the_wgsl_size() {
-    assert_eq!(std::mem::size_of::<MaterialUniforms>(), 400);
+    assert_eq!(std::mem::size_of::<MaterialUniforms>(), 416);
 }
 
 #[test]

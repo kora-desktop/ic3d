@@ -28,6 +28,7 @@ mod ply_binary;
 mod pointer;
 mod pose;
 pub mod raster;
+mod scenes;
 mod shading;
 mod skin;
 mod stl;
@@ -527,6 +528,8 @@ pub struct Model {
     lights: Vec<ModelLight>,
     light_nodes: Vec<(usize, usize)>,
     cameras: Vec<ModelCamera>,
+    scenes: Vec<String>,
+    scene: Option<usize>,
 }
 
 impl Model {
@@ -552,6 +555,8 @@ impl Model {
             lights: Vec::new(),
             light_nodes: Vec::new(),
             cameras: Vec::new(),
+            scenes: Vec::new(),
+            scene: None,
         };
         model.bounds = model.measure(&model.part_transforms(None));
         model
@@ -576,7 +581,7 @@ impl Model {
         let format = Format::of_path(path).ok_or(LoadError::UnknownFormat)?;
         let bytes = std::fs::read(path).map_err(|e| LoadError::Io(e.to_string()))?;
         progress(0.1);
-        Self::from_bytes_with(&bytes, format, path.parent(), progress)
+        Self::from_bytes_with(&bytes, format, path.parent(), None, progress)
     }
 
     /// Read a model from `bytes` in `format`. Files it names (a glTF's buffers,
@@ -590,17 +595,18 @@ impl Model {
         format: Format,
         base: Option<&Path>,
     ) -> Result<Self, LoadError> {
-        Self::from_bytes_with(bytes, format, base, &mut |_| {})
+        Self::from_bytes_with(bytes, format, base, None, &mut |_| {})
     }
 
     fn from_bytes_with(
         bytes: &[u8],
         format: Format,
         base: Option<&Path>,
+        scene: Option<usize>,
         progress: &mut dyn FnMut(f32),
     ) -> Result<Self, LoadError> {
         let model = match format {
-            Format::Gltf | Format::Glb => gltf::read(bytes, format, base, progress)?,
+            Format::Gltf | Format::Glb => gltf::read(bytes, format, base, scene, progress)?,
             Format::Obj => obj::read(bytes, base)?,
             Format::Stl => stl::read(bytes)?,
             Format::Ply => ply::read(bytes)?,

@@ -88,7 +88,8 @@ fn gpu_material(
         .with_clearcoat(l.clearcoat, l.clearcoat_roughness)
         .with_sheen(l.sheen_color, l.sheen_roughness, l.iridescence)
         .with_film(l.iridescence_ior, l.iridescence_thickness)
-        .with_anisotropy(l.anisotropy, l.anisotropy_rotation);
+        .with_anisotropy(l.anisotropy, l.anisotropy_rotation)
+        .with_scatter(l.scatter, l.scatter_color);
     match material.alpha_mode() {
         AlphaMode::Opaque => {}
         AlphaMode::Mask(cutoff) => out = out.with_alpha_cutoff(cutoff),

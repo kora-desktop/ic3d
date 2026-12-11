@@ -16,7 +16,7 @@ To change the set, edit `conformance/sources.json`. Then run `python3 scripts/co
 | Triangles, strips, fans, quads, n-gons | yes | yes (negative indices too) | yes | yes |
 | Points | small solids | not read | - | small solids (point clouds) |
 | Lines, line strips and loops | thin tubes, with vertex colours | not read | - | - |
-| Node tree, multiple meshes | yes, first scene only | groups and objects | - | - |
+| Node tree, multiple meshes | the default scene; `Model::scenes` lists them all and `Model::load_scene` reads another | groups and objects | - | - |
 | Base colour, metallic, roughness | yes | MTL `Kd`, `d`, `Ns` | - | - |
 | Base colour texture, samplers, wrap modes | yes | `map_Kd` | - | - |
 | Embedded, external and data-URI buffers and images | yes | external | - | - |
@@ -36,7 +36,7 @@ To change the set, edit `conformance/sources.json`. Then run `python3 scripts/co
 | Metallic-roughness and occlusion textures | yes | - | - | - |
 | IOR, specular, transmission, volume, clearcoat, sheen, iridescence, anisotropy, dispersion | yes, approximated (below) | - | - | - |
 | Spec-gloss (`KHR_materials_pbrSpecularGlossiness`) | converted to metal-rough; textured values by their averages | - | - | - |
-| `KHR_materials_scatter` | drawn as a solid surface (listed) | - | - | - |
+| `KHR_materials_scatter` | approximated (below) | - | - | - |
 | `KHR_lights_punctual` | directional, point and spot lights add to the viewer's light | - | - | - |
 | The file's cameras | `Model::cameras`, `raster::render_camera`; the thumbnail frames the model itself | - | - | - |
 | Draco (`KHR_draco_mesh_compression`) | yes, with `draco-core` (Rust) | - | - | - |
@@ -51,6 +51,7 @@ To change the set, edit `conformance/sources.json`. Then run `python3 scripts/co
 - The environment is analytic. Its blur by roughness and the split-sum term (Karis's fit) are approximations of a prefiltered map.
 - Transmission shows what is behind the surface without bending it, tinted by the base colour and the volume's attenuation; rough glass adds some of the room's light. Dispersion does not split colours.
 - Sheen and iridescence use fitted curves; anisotropy bends the reflection along its direction.
+- Scattering takes the light that transmission would pass and sends it back out in the multiscatter colour: diffuse light wrapped past the side a light falls on, and a glow where a light is behind the surface. It does not blur light under the surface.
 
 ## GPU against CPU
 
