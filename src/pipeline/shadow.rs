@@ -162,9 +162,7 @@ impl ShadowPass {
         pass.set_bind_group(0, &self.bind_group, &[]);
 
         for draw in draws {
-            pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
-            pass.set_vertex_buffer(1, draw.instance_buffer.slice(..));
-            pass.draw(0..draw.vertex_count, draw.instance_range.clone());
+            draw.record(&mut pass);
         }
     }
 }
@@ -172,7 +170,25 @@ impl ShadowPass {
 /// A single instanced draw call.
 pub struct DrawCall<'a> {
     pub vertex_buffer: &'a wgpu::Buffer,
+    /// `u32` indices into `vertex_buffer`, for an indexed draw.
+    pub index_buffer: Option<&'a wgpu::Buffer>,
     pub instance_buffer: &'a wgpu::Buffer,
+    /// Vertices to draw, or indices when `index_buffer` is set.
     pub vertex_count: u32,
     pub instance_range: std::ops::Range<u32>,
+}
+
+impl DrawCall<'_> {
+    /// Bind the buffers and draw into `pass`.
+    pub fn record(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+        match self.index_buffer {
+            Some(indices) => {
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.vertex_count, 0, self.instance_range.clone());
+            }
+            None => pass.draw(0..self.vertex_count, self.instance_range.clone()),
+        }
+    }
 }

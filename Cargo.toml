@@ -80,6 +80,11 @@ path = "examples/crystal.rs"
 name = "transparent"
 path = "examples/transparent.rs"
 
+[[example]]
+name = "model_bench"
+path = "examples/model_bench.rs"
+required-features = ["model"]
+
 #[patch."https://github.com/playtron-os/iced.git"]
 #iced = { path = "../iced" }
 #iced_wgpu = { path = "../iced/wgpu" }

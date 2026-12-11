@@ -356,3 +356,73 @@ fn barycentric_uv_marks_each_corner() {
     }
     assert_eq!(mesh.vertex_count(), Mesh::cube(1.0).vertex_count());
 }
+
+// ──────────── Indexed meshes ────────────
+
+fn corner(x: f32, y: f32) -> Vertex {
+    Vertex {
+        pos: [x, y, 0.0],
+        normal: [0.0, 0.0, 1.0],
+        uv: [0.0, 0.0],
+    }
+}
+
+/// A unit square as two triangles over four shared corners.
+fn square() -> Mesh {
+    let corners = vec![
+        corner(0.0, 0.0),
+        corner(1.0, 0.0),
+        corner(1.0, 1.0),
+        corner(0.0, 1.0),
+    ];
+    Mesh::indexed(corners, vec![0, 1, 2, 0, 2, 3], "square")
+}
+
+#[test]
+fn indexed_mesh_shares_corners() {
+    let mesh = square();
+    assert_eq!(mesh.vertex_count(), 4);
+    assert_eq!(mesh.triangle_count(), 2);
+    assert_eq!(mesh.indices(), Some(&[0, 1, 2, 0, 2, 3][..]));
+    let tris: Vec<[Vertex; 3]> = mesh.triangles().collect();
+    assert_eq!(tris[1][2].pos, [0.0, 1.0, 0.0]);
+}
+
+#[test]
+fn indexed_mesh_drops_triangles_past_the_end() {
+    let corners = vec![corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0)];
+    let mesh = Mesh::indexed(corners, vec![0, 1, 2, 0, 2, 9, 1], "broken");
+    assert_eq!(mesh.indices(), Some(&[0, 1, 2][..]));
+}
+
+#[test]
+fn unindexed_mesh_counts_three_vertices_per_triangle() {
+    let mesh = Mesh::cube(1.0);
+    assert!(mesh.indices().is_none());
+    assert_eq!(mesh.triangle_count() * 3, mesh.vertex_count() as usize);
+    assert_eq!(mesh.triangles().count(), mesh.triangle_count());
+}
+
+#[test]
+fn barycentric_uv_unshares_an_indexed_mesh() {
+    let mesh = square().with_barycentric_uv();
+    assert!(mesh.indices().is_none());
+    assert_eq!(mesh.vertex_count(), 6);
+    let uvs: Vec<[f32; 2]> = mesh.vertices().iter().map(|v| v.uv).collect();
+    assert_eq!(uvs[..3], [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]]);
+    assert_eq!(mesh.vertices()[5].pos, [0.0, 1.0, 0.0]);
+}
+
+#[test]
+fn mirror_y_reverses_indexed_winding() {
+    let mesh = square().mirror_y();
+    assert_eq!(mesh.indices(), Some(&[0, 2, 1, 0, 3, 2][..]));
+    assert_eq!(mesh.vertices()[2].pos, [1.0, -1.0, 0.0]);
+}
+
+#[test]
+fn indices_change_the_fingerprint() {
+    let corners = square().vertices().to_vec();
+    let other = Mesh::indexed(corners, vec![0, 2, 1, 0, 3, 2], "square");
+    assert_ne!(square().fingerprint(), other.fingerprint());
+}
