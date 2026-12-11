@@ -3,6 +3,7 @@
 //! Wires up event handling (mouse tracking, managed gizmo input) and
 //! per-frame drawing into [`Scene3DPrimitive`](super::render::Scene3DPrimitive).
 
+use super::refining::{RefineCell, Refining};
 use super::render::Scene3DPrimitive;
 use super::types::{MeshDrawGroup, Scene3DProgram};
 use crate::gizmo::{GizmoAxis, GizmoResult};
@@ -27,6 +28,10 @@ pub(crate) struct Scene3DState {
     mouse_pressed: bool,
     /// Last hover state to avoid re-publishing identical hover messages.
     last_hover: Option<HoverState>,
+    /// What the primitive's prepare last found, and which prepare was seen.
+    refine: RefineCell,
+    refine_seen: u64,
+    refine_reported: Option<Refining>,
 }
 
 /// The iced `Program` wrapper. Not constructed directly — use [`scene_3d()`](super::scene_3d).
@@ -34,6 +39,25 @@ pub(crate) struct Scene3DWidget<Message> {
     pub(super) program: Box<dyn Scene3DProgram>,
     pub(super) scene_handle: Option<SceneHandle>,
     pub(super) on_gizmo: Option<Box<dyn Fn(SceneObjectId, GizmoResult) -> Message>>,
+    pub(super) on_refine: Option<Box<dyn Fn(Refining) -> Message>>,
+}
+
+impl<Message> Scene3DWidget<Message> {
+    /// After a frame: report a change in how far the large meshes are
+    /// refined, and keep frames coming until they are.
+    fn refine_action(&self, state: &mut Scene3DState) -> Option<shader::Action<Message>> {
+        let (prepared, refining) = *state.refine.lock();
+        if prepared != state.refine_seen {
+            state.refine_seen = prepared;
+            if state.refine_reported != Some(refining) {
+                state.refine_reported = Some(refining);
+                if let Some(on_refine) = &self.on_refine {
+                    return Some(shader::Action::publish(on_refine(refining)));
+                }
+            }
+        }
+        (!refining.is_done()).then(shader::Action::request_redraw)
+    }
 }
 
 impl<Message: 'static> shader::Program<Message> for Scene3DWidget<Message> {
@@ -47,6 +71,10 @@ impl<Message: 'static> shader::Program<Message> for Scene3DWidget<Message> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<shader::Action<Message>> {
+        if let iced::Event::Window(iced::window::Event::RedrawRequested(_)) = event {
+            return self.refine_action(state);
+        }
+
         // Track mouse button state.
         match event {
             iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
@@ -160,7 +188,7 @@ impl<Message: 'static> shader::Program<Message> for Scene3DWidget<Message> {
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         _cursor: mouse::Cursor,
         bounds: Rectangle,
     ) -> Self::Primitive {
@@ -206,6 +234,7 @@ impl<Message: 'static> shader::Program<Message> for Scene3DWidget<Message> {
             custom_uniforms: setup.custom_uniforms,
             clear_color: setup.clear_color,
             program_name: std::any::type_name_of_val(&*self.program),
+            refine: state.refine.clone(),
         }
     }
 

@@ -82,9 +82,11 @@
 
 mod lod_jobs;
 mod program;
+mod refining;
 mod render;
 mod types;
 
+pub use refining::{refines, Refining};
 pub use types::{MeshDrawGroup, PostProcessFactory, Scene3DProgram, Scene3DSetup};
 
 use crate::gizmo::GizmoResult;
@@ -125,6 +127,7 @@ pub fn scene_3d<Message: 'static>(
         program: Box::new(program),
         scene_handle: None,
         on_gizmo: None,
+        on_refine: None,
         width: Length::Fill,
         height: Length::Fill,
     }
@@ -138,6 +141,7 @@ pub struct Scene3DBuilder<Message> {
     program: Box<dyn Scene3DProgram>,
     scene_handle: Option<SceneHandle>,
     on_gizmo: Option<Box<dyn Fn(SceneObjectId, GizmoResult) -> Message>>,
+    on_refine: Option<Box<dyn Fn(Refining) -> Message>>,
     width: Length,
     height: Length,
 }
@@ -170,6 +174,15 @@ impl<Message: 'static> Scene3DBuilder<Message> {
     #[must_use]
     pub fn on_gizmo(mut self, f: impl Fn(SceneObjectId, GizmoResult) -> Message + 'static) -> Self {
         self.on_gizmo = Some(Box::new(f));
+        self
+    }
+
+    /// Set the callback told how far large meshes are refined: once after a
+    /// frame that changes it. Large meshes ([`refines`]) draw a preview
+    /// first and stream finer levels in over the next frames.
+    #[must_use]
+    pub fn on_refine(mut self, f: impl Fn(Refining) -> Message + 'static) -> Self {
+        self.on_refine = Some(Box::new(f));
         self
     }
 
@@ -215,6 +228,7 @@ impl<'a, Message: 'static> From<Scene3DBuilder<Message>> for iced::Element<'a, M
             program: builder.program,
             scene_handle: builder.scene_handle,
             on_gizmo: builder.on_gizmo,
+            on_refine: builder.on_refine,
         })
         .width(builder.width)
         .height(builder.height)

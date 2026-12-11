@@ -61,6 +61,8 @@ pub(crate) struct Scene3DPrimitive {
     pub(super) clear_color: wgpu::Color,
     /// Type name of the program, for Debug impl.
     pub(super) program_name: &'static str,
+    /// Where prepare reports how far the large meshes are refined.
+    pub(super) refine: super::refining::RefineCell,
 }
 
 impl fmt::Debug for Scene3DPrimitive {
@@ -121,9 +123,13 @@ impl shader::Primitive for Scene3DPrimitive {
         let eye = Vec3::from(self.scene.uniforms.camera_position);
         #[allow(clippy::cast_precision_loss)]
         let view = LodView::new(view_projection, eye, size.height as f32);
-        pipeline
+        let refining = pipeline
             .lod_jobs
             .update(device, &mut pipeline.mesh_buffers, &models, &view);
+        {
+            let mut cell = self.refine.lock();
+            *cell = (cell.0.wrapping_add(1), refining);
+        }
         pipeline.materials.resize_with(self.draws.len(), || None);
         for (group, slot) in self.draws.iter().zip(&mut pipeline.materials) {
             let same = match (&group.material, &*slot) {
