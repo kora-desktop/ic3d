@@ -75,10 +75,6 @@ impl LodView {
         self
     }
 
-    pub(crate) fn view_projection(&self) -> Mat4 {
-        self.view_projection
-    }
-
     pub(crate) fn culls(&self) -> bool {
         self.cull
     }
@@ -96,6 +92,34 @@ impl LodView {
         // Inside the sphere, or nearly: draw it at full detail.
         self.pixel_scale / distance.max(radius * 1e-3).max(1e-6)
     }
+}
+
+/// Pixels one unit of a chunk with box `min`..`max` covers at most, over
+/// the instances at `models` that see it; `None` when `cull` and none does.
+pub(crate) fn chunk_pixels(
+    view: &LodView,
+    min: Vec3,
+    max: Vec3,
+    models: &[Mat4],
+    cull: bool,
+) -> Option<f32> {
+    let center = (min + max) * 0.5;
+    let radius = (max - min).length() * 0.5;
+    let mut best: Option<f32> = None;
+    for m in models {
+        if cull && crate::math::frustum::box_outside_view(view.view_projection * *m, min, max) {
+            continue;
+        }
+        let scale = m
+            .x_axis
+            .truncate()
+            .length()
+            .max(m.y_axis.truncate().length())
+            .max(m.z_axis.truncate().length());
+        let pixels = scale * view.pixels_per_unit(m.transform_point3(center), radius * scale);
+        best = Some(best.map_or(pixels, |b| b.max(pixels)));
+    }
+    best
 }
 
 /// The table of every level and morph weight a draw can bind: entry 0 morphs

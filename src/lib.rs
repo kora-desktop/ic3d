@@ -32,7 +32,7 @@ pub use light::{DirectionalLight, Light, PointLight, SpotLight};
 // ── Re-exports: mesh ──
 pub use mesh::svg;
 #[cfg(feature = "lod")]
-pub use mesh::LodMesh;
+pub use mesh::{stream, LodMesh, StreamBudget, StreamStats};
 pub use mesh::{Mesh, MeshBuffer, MeshBuilder};
 
 // ── Re-exports: transform ──
@@ -64,6 +64,7 @@ pub use pipeline::shaders::{
     STANDARD_VS_WGSL, VERTEX_IO_WGSL,
 };
 pub use pipeline::shadow::{DrawCall, ShadowPass};
+pub use pipeline::texture_stream::{stream_textures, StreamedTexture, TextureBudget, TextureStats};
 pub use pipeline::utils::compose_shader;
 
 // ── Re-exports: debug (feature-gated) ──
