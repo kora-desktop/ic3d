@@ -39,3 +39,54 @@ fn strips_and_fans_become_triangles() {
     assert_eq!(super::fan(&[0, 1, 2, 3]), vec![0, 1, 2, 0, 2, 3]);
     assert!(super::strip(&[0, 1]).is_empty());
 }
+
+#[test]
+fn a_file_needing_draco_says_so() {
+    let json = r#"{"asset":{"version":"2.0"},"extensionsUsed":["KHR_draco_mesh_compression"],"extensionsRequired":["KHR_draco_mesh_compression"]}"#;
+    let error = Model::from_bytes(json.as_bytes(), Format::Gltf, None).unwrap_err();
+    assert_eq!(
+        error,
+        LoadError::Unsupported("Draco mesh compression".into())
+    );
+    assert!(error.to_string().contains("can't show yet"));
+}
+
+#[test]
+fn quantized_coloured_textured_instanced_parts_read() {
+    let model = Model::load(&fixture("features.gltf")).unwrap();
+    // Two instances of the shown node; the hidden node is left out.
+    assert_eq!(model.parts().len(), 2);
+    let moved = model.part_transforms(None)[1].transform_point3(glam::Vec3::ZERO);
+    assert_eq!(moved, glam::Vec3::new(5.0, 0.0, 0.0));
+    let part = &model.parts()[0];
+    let corners: Vec<[f32; 3]> = part.mesh().vertices().iter().map(|v| v.pos).collect();
+    assert_eq!(corners, [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+    assert_eq!(part.colors().unwrap()[1], [0.0, 1.0, 0.0, 1.0]);
+    assert_eq!(part.texcoords(0).unwrap()[2], [0.0, 1.0]);
+
+    let material = &model.materials()[0];
+    assert_eq!(material.alpha_mode(), AlphaMode::Mask(0.3));
+    assert_eq!(material.emissive(), [0.2, 0.4, 0.6]);
+    let texture = material.base_color_texture().unwrap();
+    assert_eq!(texture.map([0.0, 0.0]), [0.5, 0.0]);
+    assert_eq!(texture.wrap(), [Wrap::ClampToEdge, Wrap::Repeat]);
+    let image = &model.images()[texture.image()];
+    assert_eq!((image.width(), image.height()), (2, 1));
+    assert!(model
+        .unsupported()
+        .contains(&"animated materials and lights".to_string()));
+}
+
+#[test]
+fn skins_and_morph_targets_bend_the_mesh() {
+    let model = Model::load(&fixture("skinned.gltf")).unwrap();
+    let posed = model.posed_mesh(0, None).unwrap();
+    // The joint lifts it by 2, the morph target at half weight pushes it out
+    // by 0.5, and the skinned node's own translation is ignored.
+    assert_eq!(posed.vertices()[1].pos, [1.0, 2.0, 0.5]);
+    let b = model.bounds();
+    assert!(
+        (b.size().x - 1.0).abs() < 1e-5 && (b.center().y - 2.5).abs() < 1e-5,
+        "{b:?}"
+    );
+}

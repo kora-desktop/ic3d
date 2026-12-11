@@ -35,6 +35,89 @@ pub(crate) fn mesh(
     Mesh::custom(vertices, label)
 }
 
+/// Per-vertex `values` in the order [`mesh`] draws `indices`, skipping the
+/// triangles it skips.
+pub(crate) fn flatten<T: Copy>(values: &[T], indices: &[u32], count: usize) -> Vec<T> {
+    let mut out = Vec::with_capacity(indices.len() - indices.len() % 3);
+    for tri in indices.chunks_exact(3) {
+        let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+        if a >= count
+            || b >= count
+            || c >= count
+            || a >= values.len()
+            || b >= values.len()
+            || c >= values.len()
+        {
+            continue;
+        }
+        out.extend([values[a], values[b], values[c]]);
+    }
+    out
+}
+
+/// Triangles drawn per point by [`points`].
+const POINT_VERTICES: usize = 12;
+
+/// A point cloud as a small tetrahedron at each listed point, sized from how
+/// densely the points fill their box, so it shows like any other surface.
+pub(crate) fn points(label: &str, positions: &[[f32; 3]], listed: &[u32]) -> Mesh {
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for p in positions {
+        min = min.min(Vec3::from(*p));
+        max = max.max(Vec3::from(*p));
+    }
+    let diagonal = (max - min).length();
+    #[allow(clippy::cast_precision_loss)]
+    let r = (diagonal / (2.0 * (listed.len().max(1) as f32).sqrt()))
+        .clamp(diagonal * 0.000_5, diagonal * 0.01)
+        .max(1e-6);
+    let corners = [
+        Vec3::new(1.0, 1.0, 1.0),
+        Vec3::new(1.0, -1.0, -1.0),
+        Vec3::new(-1.0, 1.0, -1.0),
+        Vec3::new(-1.0, -1.0, 1.0),
+    ];
+    let faces = [[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]];
+    let mut vertices = Vec::with_capacity(listed.len() * POINT_VERTICES);
+    for &i in listed {
+        let Some(p) = positions.get(i as usize) else {
+            continue;
+        };
+        let centre = Vec3::from(*p);
+        for face in faces {
+            let normal = (corners[face[0]] + corners[face[1]] + corners[face[2]]).normalize();
+            for k in face {
+                vertices.push(Vertex {
+                    pos: (centre + corners[k] * r).to_array(),
+                    normal: normal.to_array(),
+                    uv: [0.0, 0.0],
+                });
+            }
+        }
+    }
+    Mesh::custom(vertices, label)
+}
+
+/// Per-point `values` repeated for each vertex [`points`] draws.
+pub(crate) fn spread_points<T: Copy>(
+    values: &[T],
+    listed: &[u32],
+    positions: &[[f32; 3]],
+) -> Vec<T> {
+    let mut out = Vec::with_capacity(listed.len() * POINT_VERTICES);
+    for &i in listed {
+        let i = i as usize;
+        if i >= positions.len() {
+            continue;
+        }
+        if let Some(v) = values.get(i) {
+            out.extend(std::iter::repeat_n(*v, POINT_VERTICES));
+        }
+    }
+    out
+}
+
 /// `0, 1, 2, ...` for a list of positions that are already triangles.
 pub(crate) fn sequence(count: usize) -> Vec<u32> {
     (0..count as u32).collect()

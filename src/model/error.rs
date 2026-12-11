@@ -13,6 +13,9 @@ pub enum LoadError {
     Parse(String),
     /// The file holds no triangles.
     Empty,
+    /// The file needs something this module cannot read yet, such as
+    /// "Draco mesh compression".
+    Unsupported(String),
 }
 
 impl fmt::Display for LoadError {
@@ -22,6 +25,9 @@ impl fmt::Display for LoadError {
             Self::Io(e) => write!(f, "could not read the file: {e}"),
             Self::Parse(e) => write!(f, "the file is damaged or not a model: {e}"),
             Self::Empty => write!(f, "the file holds no surfaces to show"),
+            Self::Unsupported(what) => {
+                write!(f, "it uses {what}, which this viewer can't show yet")
+            }
         }
     }
 }

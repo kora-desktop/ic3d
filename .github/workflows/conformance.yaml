@@ -1,0 +1,33 @@
+name: 🧊 Model conformance
+
+# Reads every public sample model in conformance/manifest.json and reports
+# which load, which draw with differences and which fail. Nightly and on demand.
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    name: Read the sample models
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v3
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ic3d-conformance
+          key: conformance-${{ hashFiles('conformance/manifest.json') }}
+      - run: cargo build --release --example model_conformance --features model
+      - run: python3 scripts/conformance.py fetch
+      - run: python3 scripts/conformance.py run target/release/examples/model_conformance --out report
+      - run: cat report/matrix.md >> "$GITHUB_STEP_SUMMARY"
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: conformance-report
+          path: report/

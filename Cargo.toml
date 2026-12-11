@@ -25,7 +25,8 @@ earcutr = "0.4"
 parking_lot = "0.12"
 tracing = "0.1"
 # 3D model files (`model`): glTF and GLB, OBJ, STL and PLY.
-gltf = { version = "1.4", default-features = false, features = ["import", "utils", "names"], optional = true }
+gltf = { version = "1.4", default-features = false, features = ["import", "utils", "names", "extensions", "allow_empty_texture", "KHR_texture_transform", "KHR_materials_emissive_strength", "KHR_materials_unlit"], optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"], optional = true }
 tobj = { version = "4.0", default-features = false, optional = true }
 stl_io = { version = "0.11", optional = true }
 ply-rs-bw = { version = "4.0", optional = true }
@@ -41,13 +42,14 @@ features = ["wgpu", "x11", "wayland", "tokio"]
 default = []
 debug = []
 # Loading 3D model files into meshes, and drawing them on the CPU for thumbnails.
-model = ["lod", "dep:gltf", "dep:tobj", "dep:stl_io", "dep:ply-rs-bw"]
+model = ["lod", "dep:gltf", "dep:image", "dep:tobj", "dep:stl_io", "dep:ply-rs-bw"]
 # Simplified levels of a large mesh, picked by their error on screen.
 lod = ["dep:meshopt"]
 # wgpu comes from iced (`ic3d::wgpu`), which already builds every native backend.
 vulkan = []
 
 [dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 pollster = "0.4"
 bytemuck = "1.14"
 tracing-subscriber = "0.3"
@@ -93,3 +95,8 @@ required-features = ["model"]
 #iced = { path = "../iced" }
 #iced_wgpu = { path = "../iced/wgpu" }
 #iced_winit = { path = "../iced/winit" }
+
+[[example]]
+name = "model_conformance"
+path = "examples/model_conformance.rs"
+required-features = ["model"]
