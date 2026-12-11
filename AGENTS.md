@@ -24,7 +24,7 @@ Examples: `showcase`, `showcase_advanced` (needs `debug`; keys 1 to 6 switch deb
 - `src/pipeline/`: `RenderPipeline3D`, the GPU types, growable buffers, the shadow pass, post-processing and the shader constants.
 - `shaders/*.wgsl`: the WGSL preludes, embedded into `src/pipeline/shaders.rs` with `include_str!`.
 - `src/camera/` (perspective, orthographic, orbit), `src/light/`, `src/mesh/` (primitives and SVG paths), `src/math/`: the building blocks.
-- `src/model/` (feature `model`): model files read into meshes, and a CPU rasteriser for thumbnails.
+- `src/model/` (feature `model`): glTF/GLB, OBJ, STL and PLY files read into meshes with their materials, textures and skins, and a CPU rasteriser for stills and thumbnails. `docs/conformance.md` lists what is drawn; `go-task conformance` checks it against public sample models.
 - `src/scene/` builds the per-frame `SceneData`. `src/graph/` is the `SceneGraph`. `src/widget/` holds `scene_3d()` and `Scene3DProgram`.
 - `src/gizmo/` and `src/overlay/`: the translation gizmo and the draggable and interactive overlays it is built on.
 - `tests/gpu_*.rs`: GPU integration tests. `tests/gpu_helper.rs` makes a headless Vulkan device.
