@@ -10,6 +10,9 @@ pub struct ModelTexture {
     texcoord: usize,
     wrap: [Wrap; 2],
     transform: Mat3,
+    offset: [f32; 2],
+    rotation: f32,
+    scale: [f32; 2],
 }
 
 impl ModelTexture {
@@ -22,6 +25,9 @@ impl ModelTexture {
             texcoord,
             wrap: [Wrap::Repeat; 2],
             transform: Mat3::IDENTITY,
+            offset: [0.0; 2],
+            rotation: 0.0,
+            scale: [1.0; 2],
         }
     }
 
@@ -39,9 +45,19 @@ impl ModelTexture {
         let (s, c) = rotation.sin_cos();
         let translate = Mat3::from_translation(Vec2::from(offset));
         let rotate = Mat3::from_cols_array(&[c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0]);
-        let scale = Mat3::from_scale(Vec2::from(scale));
-        self.transform = translate * rotate * scale;
+        let scale = Vec2::from(scale);
+        let scale_matrix = Mat3::from_scale(scale);
+        self.transform = translate * rotate * scale_matrix;
+        self.offset = offset;
+        self.rotation = rotation;
+        self.scale = scale.to_array();
         self
+    }
+
+    /// The UV transform's `(offset, rotation, scale)`.
+    #[must_use]
+    pub fn transform(&self) -> ([f32; 2], f32, [f32; 2]) {
+        (self.offset, self.rotation, self.scale)
     }
 
     /// The image's index.

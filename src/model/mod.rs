@@ -12,23 +12,33 @@ mod accessor;
 mod animation;
 mod base64;
 mod bounds;
+mod camera;
+mod compressed;
 mod error;
 mod format;
 mod gltf;
 mod indexed;
+mod light;
 mod obj;
 mod picture;
 mod ply;
 mod ply_binary;
+mod pointer;
+mod pose;
 pub mod raster;
 mod skin;
 mod stl;
 mod texture;
 
-pub use animation::{Animation, AnimationChannel, Interpolation, Target};
+pub use animation::{
+    Animation, AnimationChannel, Interpolation, LightProperty, MaterialProperty, Target,
+    TextureSlot,
+};
 pub use bounds::Aabb;
+pub use camera::{ModelCamera, Projection};
 pub use error::LoadError;
 pub use format::Format;
+pub use light::{LightKind, ModelLight, PlacedLight};
 pub use picture::{ModelImage, Wrap};
 pub use skin::{ModelSkin, PartMorph, PartSkin};
 pub use texture::{AlphaMode, ModelTexture};
@@ -49,6 +59,7 @@ pub struct ModelMaterial {
     base_color_factor: [f32; 4],
     base_color_texture: Option<ModelTexture>,
     emissive: [f32; 3],
+    emissive_strength: f32,
     emissive_texture: Option<ModelTexture>,
     normal_texture: Option<(ModelTexture, f32)>,
     alpha_mode: AlphaMode,
@@ -68,6 +79,7 @@ impl ModelMaterial {
             base_color_factor: base_color,
             base_color_texture: None,
             emissive: [0.0; 3],
+            emissive_strength: 1.0,
             emissive_texture: None,
             normal_texture: None,
             alpha_mode: AlphaMode::Opaque,
@@ -101,6 +113,14 @@ impl ModelMaterial {
     pub fn with_emissive(mut self, emissive: [f32; 3], texture: Option<ModelTexture>) -> Self {
         self.emissive = emissive;
         self.emissive_texture = texture;
+        self
+    }
+
+    /// Multiply the emitted light by `strength`
+    /// (`KHR_materials_emissive_strength`).
+    #[must_use]
+    pub fn with_emissive_strength(mut self, strength: f32) -> Self {
+        self.emissive_strength = strength;
         self
     }
 
@@ -154,7 +174,7 @@ impl ModelMaterial {
     /// Emitted light, linear RGB.
     #[must_use]
     pub fn emissive(&self) -> [f32; 3] {
-        self.emissive
+        self.emissive.map(|c| c * self.emissive_strength)
     }
 
     /// The emissive texture.
@@ -236,6 +256,7 @@ pub struct ModelNode {
     translation: Vec3,
     rotation: Quat,
     scale: Vec3,
+    visible: bool,
 }
 
 impl ModelNode {
@@ -247,7 +268,22 @@ impl ModelNode {
             translation,
             rotation,
             scale,
+            visible: true,
         }
+    }
+
+    /// The same node shown or hidden with everything under it
+    /// (`KHR_node_visibility`).
+    #[must_use]
+    pub fn with_visible(mut self, visible: bool) -> Self {
+        self.visible = visible;
+        self
+    }
+
+    /// Whether it shows at rest, before its parents are counted.
+    #[must_use]
+    pub fn visible(&self) -> bool {
+        self.visible
     }
 
     /// The parent node's index, if any.
@@ -429,6 +465,9 @@ pub struct Model {
     unsupported: Vec<String>,
     images: Vec<ModelImage>,
     skins: Vec<ModelSkin>,
+    lights: Vec<ModelLight>,
+    light_nodes: Vec<(usize, usize)>,
+    cameras: Vec<ModelCamera>,
 }
 
 impl Model {
@@ -451,6 +490,9 @@ impl Model {
             unsupported: Vec::new(),
             images: Vec::new(),
             skins: Vec::new(),
+            lights: Vec::new(),
+            light_nodes: Vec::new(),
+            cameras: Vec::new(),
         };
         model.bounds = model.measure(&model.part_transforms(None));
         model
@@ -595,10 +637,11 @@ impl Model {
             .skin
             .as_ref()
             .zip(part.skin_index.and_then(|i| self.skins.get(i)));
+        let weights = self.morph_weights(index, pose);
         let morph = part
             .morph
             .as_ref()
-            .filter(|m| m.weights().iter().any(|&w| w != 0.0));
+            .filter(|_| weights.iter().any(|&w| w != 0.0));
         if skin.is_none() && morph.is_none() {
             return None;
         }
@@ -623,7 +666,7 @@ impl Model {
             .iter()
             .enumerate()
             .map(|(i, v)| {
-                let pos = morph.map_or(v.pos, |m| m.apply(i, v.pos, m.weights()));
+                let pos = morph.map_or(v.pos, |m| m.apply(i, v.pos, &weights));
                 let matrix = match skin.and_then(|(p, _)| p.influence(i)) {
                     Some((js, ws)) => {
                         let total: f32 = ws.iter().sum();
@@ -759,7 +802,11 @@ impl Model {
     #[must_use]
     pub fn measure(&self, transforms: &[Mat4]) -> Aabb {
         let mut bounds = Aabb::empty();
+        let visible = self.part_visibility(None);
         for (index, (part, m)) in self.parts.iter().zip(transforms).enumerate() {
+            if !visible[index] {
+                continue;
+            }
             let mut local = Aabb::empty();
             if let Some(posed) = self.posed_mesh(index, None) {
                 for v in posed.vertices() {

@@ -118,6 +118,71 @@ pub(crate) fn spread_points<T: Copy>(
     out
 }
 
+/// Vertices [`lines`] draws per segment.
+const LINE_VERTICES: usize = 18;
+
+/// Each `[a, b]` segment between `positions` as a thin three-sided tube, so
+/// lines show in a triangle renderer. Segments with an index past the end are
+/// dropped.
+pub(crate) fn lines(label: &str, positions: &[[f32; 3]], segments: &[[u32; 2]]) -> Mesh {
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for p in positions {
+        min = min.min(Vec3::from(*p));
+        max = max.max(Vec3::from(*p));
+    }
+    let r = ((max - min).length() * 0.002).max(1e-6);
+    let mut vertices = Vec::with_capacity(segments.len() * LINE_VERTICES);
+    for &[a, b] in segments {
+        let (Some(a), Some(b)) = (positions.get(a as usize), positions.get(b as usize)) else {
+            continue;
+        };
+        let (a, b) = (Vec3::from(*a), Vec3::from(*b));
+        let axis = (b - a).normalize_or(Vec3::X);
+        let u = axis.any_orthonormal_vector();
+        let v = axis.cross(u);
+        let around = |k: usize| {
+            #[allow(clippy::cast_precision_loss)]
+            let angle = k as f32 * std::f32::consts::TAU / 3.0;
+            u * angle.cos() + v * angle.sin()
+        };
+        for k in 0..3 {
+            let (e0, e1) = (around(k), around(k + 1));
+            let normal = (e0 + e1).normalize().to_array();
+            for p in [
+                a + e0 * r,
+                b + e0 * r,
+                b + e1 * r,
+                a + e0 * r,
+                b + e1 * r,
+                a + e1 * r,
+            ] {
+                vertices.push(Vertex {
+                    pos: p.to_array(),
+                    normal,
+                    uv: [0.0, 0.0],
+                });
+            }
+        }
+    }
+    Mesh::custom(vertices, label)
+}
+
+/// Per-vertex `values` laid out as [`lines`] draws them: each end of a
+/// segment keeps its own value.
+pub(crate) fn spread_lines<T: Copy>(values: &[T], segments: &[[u32; 2]]) -> Vec<T> {
+    let mut out = Vec::with_capacity(segments.len() * LINE_VERTICES);
+    for &[a, b] in segments {
+        let (Some(&a), Some(&b)) = (values.get(a as usize), values.get(b as usize)) else {
+            continue;
+        };
+        for _ in 0..3 {
+            out.extend([a, b, b, a, b, a]);
+        }
+    }
+    out
+}
+
 /// `0, 1, 2, ...` for a list of positions that are already triangles.
 pub(crate) fn sequence(count: usize) -> Vec<u32> {
     (0..count as u32).collect()

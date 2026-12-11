@@ -22,6 +22,11 @@ pub enum Wrap {
     ClampToEdge,
 }
 
+/// The KTX2 file identifier.
+const KTX2: [u8; 12] = [
+    0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A,
+];
+
 impl ModelImage {
     /// A `width` by `height` picture of straight sRGB `rgba` rows, or `None`
     /// when the bytes do not fill it.
@@ -49,6 +54,14 @@ impl ModelImage {
     /// Decode a PNG, JPEG or WebP file's bytes.
     #[must_use]
     pub fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.starts_with(&KTX2) {
+            let texture = basis_transcoder::transcode_ktx2_sync(
+                bytes,
+                basis_transcoder::TargetFormat::Rgba32,
+            )?;
+            let level = texture.levels.into_iter().next()?;
+            return Self::new(level.width, level.height, level.data);
+        }
         let picture = image::load_from_memory(bytes).ok()?.into_rgba8();
         let (w, h) = picture.dimensions();
         Self::new(w, h, picture.into_raw())

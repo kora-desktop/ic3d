@@ -3,13 +3,13 @@
 //!
 //! It draws what a material says: base colour and its texture, vertex colours,
 //! normal maps, emissive light, alpha cut out or blended, unlit surfaces,
-//! skins and morph targets. Light comes from near the eye, both sides alike, with a
-//! little ambient. Edges are smoothed by drawing at twice the size and
+//! skins and morph targets, lines and points. Light comes from near the eye,
+//! both sides alike, with a little ambient, plus the file's own lights. Edges are smoothed by drawing at twice the size and
 //! averaging.
 
 use super::picture::srgb_to_linear;
 use super::texture::{AlphaMode, ModelTexture};
-use super::{Model, ModelMaterial};
+use super::{LightKind, Model, ModelMaterial, PlacedLight};
 use crate::camera::OrbitCamera;
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
@@ -54,26 +54,86 @@ pub fn render_posed(
     options: &RasterOptions,
     pose: Option<(usize, f32)>,
 ) -> Vec<u8> {
-    let (w, h) = (options.width.max(1) * 2, options.height.max(1) * 2);
-    #[allow(clippy::cast_precision_loss)]
-    let aspect = w as f32 / h as f32;
-    let view_projection = camera.view_projection(aspect);
+    let aspect = aspect(options);
     let eye = camera.eye();
     let forward = (camera.target() - eye).normalize_or_zero();
     let right = forward.cross(Vec3::Y).normalize_or_zero();
     let up = right.cross(forward);
+    let view = View {
+        view_projection: camera.view_projection(aspect),
+        right,
+        up,
+        forward,
+    };
+    draw(model, &view, options, pose)
+}
+
+/// Draw `model` through camera `index` of [`Model::cameras`], at rest or
+/// `pose` seconds into an animation; `None` when there is no such camera.
+#[must_use]
+pub fn render_camera(
+    model: &Model,
+    index: usize,
+    options: &RasterOptions,
+    pose: Option<(usize, f32)>,
+) -> Option<Vec<u8>> {
+    let camera = model.cameras().get(index)?;
+    let view = model.camera_view(index, pose)?;
+    let world = view.inverse();
+    let view = View {
+        view_projection: camera.projection_matrix(aspect(options)) * view,
+        right: world.x_axis.truncate(),
+        up: world.y_axis.truncate(),
+        forward: -world.z_axis.truncate(),
+    };
+    Some(draw(model, &view, options, pose))
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn aspect(options: &RasterOptions) -> f32 {
+    options.width.max(1) as f32 / options.height.max(1) as f32
+}
+
+/// Where the picture is seen from: the clip transform and the eye's axes.
+struct View {
+    view_projection: Mat4,
+    right: Vec3,
+    up: Vec3,
+    forward: Vec3,
+}
+
+fn draw(
+    model: &Model,
+    view: &View,
+    options: &RasterOptions,
+    pose: Option<(usize, f32)>,
+) -> Vec<u8> {
+    let (w, h) = (options.width.max(1) * 2, options.height.max(1) * 2);
+    let view_projection = view.view_projection;
     let l = options.light.normalize_or_zero();
-    let light = (right * l.x + up * l.y - forward * l.z).normalize_or_zero();
+    let light = (view.right * l.x + view.up * l.y - view.forward * l.z).normalize_or_zero();
     let shade = Shade {
         light,
         ambient: options.ambient,
+        lights: model.placed_lights(pose),
     };
 
     let mut target = Target::new(w, h, options.background);
     let mut blended = Vec::new();
     let transforms = model.part_transforms(pose);
+    let materials = model.materials_at(pose);
+    let material_of = |part: &super::ModelPart| {
+        part.material()
+            .and_then(|i| materials.get(i))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let visible = model.part_visibility(pose);
     for (index, (part, model_matrix)) in model.parts().iter().zip(transforms).enumerate() {
-        let material = model.material_of(part);
+        if !visible[index] {
+            continue;
+        }
+        let material = material_of(part);
         let posed = model.posed_mesh(index, pose);
         let (mesh, matrix) = match &posed {
             Some(mesh) => (mesh, Mat4::IDENTITY),
@@ -107,6 +167,7 @@ pub fn render_posed(
                         .map_or(Vec2::ZERO, |(tex, _, uvs)| Vec2::from(tex.map(uvs[v]))),
                     normal_uv: bump.map_or(Vec2::ZERO, |(tex, _, uvs)| Vec2::from(tex.map(uvs[v]))),
                     color: colors.map_or(Vec4::ONE, |c| Vec4::from(c[v])),
+                    world: matrix.transform_point3(Vec3::from(tri[i].pos)),
                 }
             };
             let corners = [corner(0), corner(1), corner(2)];
@@ -142,7 +203,7 @@ pub fn render_posed(
     blended.sort_by(|a, b| b.0.total_cmp(&a.0));
     for (_, clip, corners, index, face, frame) in blended {
         let part = &model.parts()[index];
-        let material = model.material_of(part);
+        let material = material_of(part);
         let texture = |t: Option<ModelTexture>| {
             let t = t?;
             let image = model.images().get(t.image())?;
@@ -197,6 +258,7 @@ struct Corner {
     emissive_uv: Vec2,
     normal_uv: Vec2,
     color: Vec4,
+    world: Vec3,
 }
 
 struct Surface<'a> {
@@ -211,6 +273,7 @@ struct Surface<'a> {
 struct Shade {
     light: Vec3,
     ambient: f32,
+    lights: Vec<PlacedLight>,
 }
 
 impl Shade {
@@ -251,7 +314,12 @@ impl Shade {
                 let bt = (bt - n * n.dot(bt) - t * t.dot(bt)).normalize_or_zero();
                 n = (t * x + bt * y + n * z).normalize_or(n);
             }
+            let base = rgb;
             rgb *= self.ambient + (1.0 - self.ambient) * n.dot(self.light).abs();
+            if !self.lights.is_empty() {
+                let p = c[0].world * b.x + c[1].world * b.y + c[2].world * b.z;
+                rgb += base * self.punctual(p, n);
+            }
         }
         let mut glow = Vec3::from(s.material.emissive());
         if let Some((tex, image, _)) = s.emissive {
@@ -262,8 +330,49 @@ impl Shade {
                 srgb_to_linear(t[2]),
             );
         }
-        Some((rgb + glow).extend(color.w))
+        Some(neutral(rgb + glow).extend(color.w))
     }
+}
+
+impl Shade {
+    /// The light the file's lights shine on point `p` facing `n` (either
+    /// side), Lambert's `1/pi` included.
+    fn punctual(&self, p: Vec3, n: Vec3) -> Vec3 {
+        let mut sum = Vec3::ZERO;
+        for placed in &self.lights {
+            let light = &placed.light;
+            let (towards, distance) = match light.kind() {
+                LightKind::Directional => (-placed.direction, 1.0),
+                LightKind::Point | LightKind::Spot { .. } => {
+                    let d = placed.position - p;
+                    (d.normalize_or_zero(), d.length())
+                }
+            };
+            let falloff = light.falloff(distance, (-towards).dot(placed.direction));
+            let radiance = Vec3::from(light.color()) * light.intensity() * falloff;
+            sum += radiance * n.dot(towards).abs() * std::f32::consts::FRAC_1_PI;
+        }
+        sum
+    }
+}
+
+/// Khronos PBR Neutral tone mapping: colours under about 0.76 stay as they
+/// are, brighter ones roll off towards white instead of clipping.
+fn neutral(color: Vec3) -> Vec3 {
+    const START: f32 = 0.8 - 0.04;
+    const DESATURATION: f32 = 0.15;
+    let x = color.min_element();
+    let offset = if x < 0.08 { x - 6.25 * x * x } else { 0.04 };
+    let color = color - Vec3::splat(offset);
+    let peak = color.max_element();
+    if peak < START {
+        return color;
+    }
+    let d = 1.0 - START;
+    let new_peak = 1.0 - d * d / (peak + d - START);
+    let color = color * (new_peak / peak);
+    let g = 1.0 - 1.0 / (DESATURATION * (peak - new_peak) + 1.0);
+    color.lerp(Vec3::splat(new_peak), g)
 }
 
 fn to_srgb(linear: f32) -> u8 {

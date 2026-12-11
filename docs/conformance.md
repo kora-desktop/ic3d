@@ -2,7 +2,7 @@
 
 `go-task conformance` reads every public sample model in `conformance/manifest.json` and reports whether it loads and draws. The set is the Khronos glTF sample assets, at a pinned commit, plus some OBJ, STL and PLY files: Stanford scans, McGuire's Cornell boxes, Keenan Crane's Spot, 3DBenchy and others. The files are downloaded once into `~/.cache/ic3d-conformance`, or `$IC3D_CONFORMANCE_CACHE`, and each is checked against its SHA-256. No sample is committed. The nightly `Model conformance` workflow runs the same check and uploads the report.
 
-Each model is drawn with the CPU rasteriser (`model::raster::thumbnail`), the fitted still a viewer shows. Each draw runs in its own process with a time and memory limit, so a crash or hang shows up as a result. The report in `report/` has:
+Each model is drawn with the CPU rasteriser (`model::raster::thumbnail`), the fitted still a viewer shows, at rest. Colours are tone mapped with Khronos PBR Neutral. Each draw runs in its own process with a time and memory limit, so a crash or hang shows up as a result. The report in `report/` has:
 
 - `matrix.md`: one row per model. Its class is renders, renders with differences (the file uses something that is not drawn, listed by `Model::unsupported`), fails to load (with the error a viewer shows), crash or hang. It also gives a similarity score against the Khronos screenshot: the overlap of the two pictures' colour histograms, from 0 to 1. The score ignores framing, so it is only a rough guide.
 - `sheet-NN.png`: numbered contact sheets, our picture beside the reference. Look at them before trusting a class.
@@ -15,7 +15,7 @@ To change the set, edit `conformance/sources.json`. Then run `python3 scripts/co
 |---|---|---|---|---|
 | Triangles, strips, fans, quads, n-gons | yes | yes (negative indices too) | yes | yes |
 | Points | small solids | not read | - | small solids (point clouds) |
-| Lines | not drawn (listed) | not read | - | - |
+| Lines, line strips and loops | thin tubes, with vertex colours | not read | - | - |
 | Node tree, multiple meshes | yes, first scene only | groups and objects | - | - |
 | Base colour, metallic, roughness | yes | MTL `Kd`, `d`, `Ns` | - | - |
 | Base colour texture, samplers, wrap modes | yes | `map_Kd` | - | - |
@@ -29,11 +29,16 @@ To change the set, edit `conformance/sources.json`. Then run `python3 scripts/co
 | `KHR_materials_unlit` | yes | - | - | - |
 | Skins and morph targets | yes, at rest and in node animations | - | - | - |
 | Node animations (step, linear, cubic) | yes | - | - | - |
-| Morph weight and `KHR_animation_pointer` animations | not played (listed) | - | - | - |
+| Morph weight animations | yes | - | - | - |
+| `KHR_animation_pointer` | node transforms, weights and visibility; material colour, metallic, roughness, emissive, alpha cutoff and texture transforms; light colour, intensity, range and cones (other paths listed) | - | - | - |
 | Quantized and sparse accessors, `KHR_mesh_quantization` | yes | - | - | - |
 | `EXT_mesh_gpu_instancing`, `KHR_node_visibility` | yes | - | - | - |
 | Transmission, volume, clearcoat, sheen, iridescence, anisotropy, specular, dispersion, spec-gloss | base colour only (listed) | - | - | - |
-| The file's cameras and lights | not used: the viewer frames and lights the model itself | - | - | - |
-| Draco, meshopt, KTX2 / Basis Universal | refused with "it uses …, which this viewer can't show yet" | - | - | - |
+| `KHR_lights_punctual` | directional, point and spot lights add to the viewer's light | - | - | - |
+| The file's cameras | `Model::cameras`, `raster::render_camera`; the thumbnail frames the model itself | - | - | - |
+| Draco (`KHR_draco_mesh_compression`) | yes, with `draco-core` (Rust) | - | - | - |
+| meshopt (`EXT_` and `KHR_meshopt_compression`, all filters) | yes, with `meshopt` (the reference C++ decoder, built by `cc`) | - | - | - |
+| KTX2 / Basis Universal (`KHR_texture_basisu`, ETC1S and UASTC) | yes, with `basis_transcoder` (the reference C++ transcoder, built by `cc`) | - | - | - |
+| Any other required extension | refused with "it uses …, which this viewer can't show yet" | - | - | - |
 
 Occlusion and metallic-roughness textures are read by no drawer yet.

@@ -1,20 +1,21 @@
-//! glTF 2.0 and GLB: the default scene's meshes, materials, textures, vertex
-//! colours, skins, morph targets and node animations.
+//! glTF 2.0 and GLB: the default scene's meshes, lines and points, materials,
+//! textures, vertex colours, skins, morph targets, lights, cameras and
+//! animations, `KHR_animation_pointer` ones included.
 //!
-//! Compressed meshes (Draco, meshopt) and Basis Universal textures are not
-//! read: a file that needs them gives [`LoadError::Unsupported`].
+//! Draco and meshopt compression are decoded first, in [`compressed`]; Basis
+//! Universal (KTX2) textures are transcoded with the other pictures.
 
-use super::accessor;
 use super::picture::{ModelImage, Wrap};
 use super::skin::{ModelSkin, PartMorph, PartSkin};
 use super::texture::{AlphaMode, ModelTexture};
+use super::{accessor, compressed, pointer};
 use super::{
-    indexed, Animation, AnimationChannel, Format, Interpolation, LoadError, Model, ModelMaterial,
-    ModelNode, ModelPart, Target,
+    indexed, Animation, AnimationChannel, Format, Interpolation, LightKind, LoadError, Model,
+    ModelCamera, ModelLight, ModelMaterial, ModelNode, ModelPart, Projection, Target,
 };
 use ::gltf::json::validation::{Error as Invalid, Validate};
 use ::gltf::mesh::{Mode, Semantic};
-use glam::{Mat4, Quat, Vec3, Vec4};
+use glam::{Mat4, Quat, Vec3};
 use std::collections::hash_map::{Entry, HashMap};
 use std::path::Path;
 use std::sync::Arc;
@@ -38,8 +39,13 @@ const READ: &[&str] = &[
     "KHR_materials_variants",
     "KHR_lights_punctual",
     "EXT_texture_webp",
+    "KHR_texture_basisu",
+    "KHR_draco_mesh_compression",
+    "EXT_meshopt_compression",
+    "KHR_meshopt_compression",
     "EXT_mesh_gpu_instancing",
     "KHR_node_visibility",
+    "KHR_animation_pointer",
 ];
 
 /// Material extensions drawn only approximately, named for the viewer.
@@ -56,7 +62,6 @@ const APPROXIMATED: &[(&str, &str)] = &[
         "KHR_materials_pbrSpecularGlossiness",
         "specular-glossiness materials",
     ),
-    ("KHR_texture_basisu", "Basis Universal textures"),
 ];
 
 pub(super) fn read(
@@ -65,10 +70,15 @@ pub(super) fn read(
     base: Option<&Path>,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Model, LoadError> {
-    let parse = |e: ::gltf::Error| LoadError::Parse(e.to_string());
     let (document, blob, pointers) = document(bytes)?;
+    let read_pointers: Vec<(usize, usize, usize, Target)> = pointers
+        .iter()
+        .filter_map(|(a, s, p)| pointer::parse(p).map(|(i, t)| (*a, *s, i, t)))
+        .collect();
+    let unread_pointers = read_pointers.len() != pointers.len();
+    let animated_visibility = read_pointers.iter().any(|p| p.3 == Target::Visible);
     check(&document)?;
-    let buffers = ::gltf::import_buffers(&document, base, blob).map_err(parse)?;
+    let (document, buffers) = compressed::load(document, base, blob)?;
     progress(0.2);
 
     let nodes = nodes(&document);
@@ -79,7 +89,7 @@ pub(super) fn read(
         .collect();
     progress(0.4);
 
-    let placed = placed_meshes(&document);
+    let placed = placed_meshes(&document, animated_visibility);
     let total: usize = placed
         .iter()
         .filter_map(|&(_, m)| document.meshes().nth(m))
@@ -88,7 +98,6 @@ pub(super) fn read(
     let mut done = 0_usize;
     let mut meshes: HashMap<(usize, usize), Option<ModelPart>> = HashMap::new();
     let mut parts = Vec::new();
-    let mut lines = false;
     for (node, mesh_index) in placed {
         let Some(mesh) = document.meshes().nth(mesh_index) else {
             continue;
@@ -104,13 +113,6 @@ pub(super) fn read(
             done += 1;
             #[allow(clippy::cast_precision_loss)]
             progress(0.4 + 0.6 * done as f32 / total.max(1) as f32);
-            if matches!(
-                primitive.mode(),
-                Mode::Lines | Mode::LineLoop | Mode::LineStrip
-            ) {
-                lines = true;
-                continue;
-            }
             let key = (mesh_index, primitive.index());
             let read = match meshes.entry(key) {
                 Entry::Occupied(read) => read.get().clone(),
@@ -147,15 +149,12 @@ pub(super) fn read(
     let skins = document.skins().map(|s| skin(&s, &buffers)).collect();
     let animations = document
         .animations()
-        .map(|a| animation(&a, &buffers))
+        .map(|a| animation(&a, &buffers, &read_pointers))
         .filter(|a| !a.channels().is_empty())
         .collect();
     let mut unsupported = unsupported(&document);
-    if lines {
-        unsupported.push("lines".into());
-    }
-    if pointers {
-        unsupported.push("animated materials and lights".into());
+    if unread_pointers {
+        unsupported.push("some animated values".into());
     }
     if images.failed {
         unsupported.push("some textures".into());
@@ -169,13 +168,21 @@ pub(super) fn read(
                 .collect(),
         )
         .with_skins(skins)
+        .with_lights(lights(&document), light_nodes(&document))
+        .with_cameras(cameras(&document))
         .with_unsupported(unsupported))
 }
 
-/// The document, the GLB's binary chunk, and whether animation channels
-/// this module does not play (`KHR_animation_pointer`) were left out: the
-/// glTF crate cannot read a channel without a node.
-fn document(bytes: &[u8]) -> Result<(::gltf::Document, Option<Vec<u8>>, bool), LoadError> {
+/// `(animation, sampler, pointer)` of a `KHR_animation_pointer` channel.
+type Pointer = (usize, usize, String);
+
+/// The document, the GLB's binary chunk, and the `KHR_animation_pointer`
+/// channels, taken out because the glTF crate cannot read a channel without
+/// a node.
+/// A parsed document, its GLB binary chunk and its pointer channels.
+type Parsed = (::gltf::Document, Option<Vec<u8>>, Vec<Pointer>);
+
+fn document(bytes: &[u8]) -> Result<Parsed, LoadError> {
     let parse = |e: &dyn std::fmt::Display| LoadError::Parse(e.to_string());
     let (json, blob) = if bytes.starts_with(b"glTF") {
         let glb = ::gltf::binary::Glb::from_slice(bytes).map_err(|e| parse(&e))?;
@@ -188,18 +195,25 @@ fn document(bytes: &[u8]) -> Result<(::gltf::Document, Option<Vec<u8>>, bool), L
     };
     let mut value: ::gltf::json::Value =
         ::gltf::json::deserialize::from_slice(&json).map_err(|e| parse(&e))?;
-    let mut dropped = false;
+    let mut pointers = Vec::new();
     if let Some(animations) = value.get_mut("animations").and_then(|a| a.as_array_mut()) {
-        for animation in animations {
+        for (a, animation) in animations.iter_mut().enumerate() {
             if let Some(channels) = animation.get_mut("channels").and_then(|c| c.as_array_mut()) {
-                let before = channels.len();
                 channels.retain(|c| {
                     let target = &c["target"];
                     let path = target["path"].as_str().unwrap_or("");
-                    target.get("node").is_some()
+                    if target.get("node").is_some()
                         && matches!(path, "translation" | "rotation" | "scale" | "weights")
+                    {
+                        return true;
+                    }
+                    let pointer = target["extensions"]["KHR_animation_pointer"]["pointer"]
+                        .as_str()
+                        .unwrap_or("");
+                    let sampler = c["sampler"].as_u64().and_then(|s| usize::try_from(s).ok());
+                    pointers.push((a, sampler.unwrap_or(usize::MAX), pointer.to_string()));
+                    false
                 });
-                dropped |= channels.len() != before;
             }
         }
     }
@@ -208,7 +222,7 @@ fn document(bytes: &[u8]) -> Result<(::gltf::Document, Option<Vec<u8>>, bool), L
     Ok((
         ::gltf::Document::from_json_without_validation(root),
         blob,
-        dropped,
+        pointers,
     ))
 }
 
@@ -230,7 +244,10 @@ fn check(document: &::gltf::Document) -> Result<(), LoadError> {
             path.starts_with("extensionsRequired") || path.starts_with("extensionsUsed");
         // A texture may name its image only in an extension (WebP, KTX2).
         let sourceless = path.starts_with("textures[") && path.ends_with("].source");
-        if problem.is_none() && !(extension && error == Invalid::Unsupported) && !sourceless {
+        // An accessor without a view reads as zeros, or is filled by Draco.
+        let viewless = path.starts_with("accessors[") && path.ends_with("].bufferView");
+        let allowed = (extension && error == Invalid::Unsupported) || sourceless || viewless;
+        if problem.is_none() && !allowed {
             problem = Some(format!("{path}: {error}"));
         }
     });
@@ -253,13 +270,6 @@ fn unsupported(document: &::gltf::Document) -> Vec<String> {
         .filter_map(|e| APPROXIMATED.iter().find(|(name, _)| *name == e))
         .map(|(_, what)| (*what).to_string())
         .collect();
-    let animated_weights = document.animations().any(|a| {
-        a.channels()
-            .any(|c| c.target().property() == ::gltf::animation::Property::MorphTargetWeights)
-    });
-    if animated_weights {
-        out.push("morph target animation".into());
-    }
     if document.scenes().len() > 1 {
         out.push("scenes other than the first".into());
     }
@@ -286,13 +296,23 @@ fn nodes(document: &::gltf::Document) -> Vec<ModelNode> {
                 Quat::from_array(r).normalize(),
                 Vec3::from(s),
             )
+            .with_visible(!hidden(&n))
         })
         .collect()
 }
 
+/// Whether `KHR_node_visibility` hides the node and everything under it.
+fn hidden(node: &::gltf::Node) -> bool {
+    node.extension_value("KHR_node_visibility")
+        .and_then(|v| v.get("visible"))
+        .and_then(::gltf::json::Value::as_bool)
+        == Some(false)
+}
+
 /// `(node, mesh)` for each node with a mesh in the default scene, or in the
-/// first scene, or anywhere when the file has no scene.
-fn placed_meshes(document: &::gltf::Document) -> Vec<(usize, usize)> {
+/// first scene, or anywhere when the file has no scene. Hidden nodes are
+/// left out unless an animation can show them.
+fn placed_meshes(document: &::gltf::Document, keep_hidden: bool) -> Vec<(usize, usize)> {
     let scene = document
         .default_scene()
         .or_else(|| document.scenes().next());
@@ -311,13 +331,7 @@ fn placed_meshes(document: &::gltf::Document) -> Vec<(usize, usize)> {
         if std::mem::replace(&mut seen[node.index()], true) {
             continue;
         }
-        // KHR_node_visibility hides a node and everything under it.
-        let hidden = node
-            .extension_value("KHR_node_visibility")
-            .and_then(|v| v.get("visible"))
-            .and_then(::gltf::json::Value::as_bool)
-            == Some(false);
-        if hidden {
+        if hidden(&node) && !keep_hidden {
             continue;
         }
         if let Some(mesh) = node.mesh() {
@@ -361,6 +375,14 @@ fn primitive_part(
         let part = ModelPart::new(mesh, None, None, n);
         return Some(match colors.and_then(sized) {
             Some(c) => part.with_colors(indexed::spread_points(&c, &listed, &positions)),
+            None => part,
+        });
+    }
+    if let Some(segments) = segments(primitive.mode(), &listed) {
+        let mesh = indexed::lines(name.unwrap_or("gltf"), &positions, &segments);
+        let part = ModelPart::new(mesh, None, None, n);
+        return Some(match colors.and_then(sized) {
+            Some(c) => part.with_colors(indexed::spread_lines(&c, &segments)),
             None => part,
         });
     }
@@ -459,6 +481,25 @@ fn instances(
     )
 }
 
+/// The vertex pairs a line primitive joins, or `None` for other modes.
+fn segments(mode: Mode, listed: &[u32]) -> Option<Vec<[u32; 2]>> {
+    let pairs = |v: &[u32]| v.windows(2).map(|w| [w[0], w[1]]).collect::<Vec<_>>();
+    Some(match mode {
+        Mode::Lines => listed.chunks_exact(2).map(|w| [w[0], w[1]]).collect(),
+        Mode::LineStrip => pairs(listed),
+        Mode::LineLoop => {
+            let mut out = pairs(listed);
+            if let (Some(&first), Some(&last)) = (listed.first(), listed.last()) {
+                if listed.len() > 2 {
+                    out.push([last, first]);
+                }
+            }
+            out
+        }
+        _ => return None,
+    })
+}
+
 fn strip(indices: &[u32]) -> Vec<u32> {
     let mut out = Vec::new();
     for i in 0..indices.len().saturating_sub(2) {
@@ -540,13 +581,20 @@ impl<'a> Images<'a> {
             .extension_value("EXT_texture_webp")
             .and_then(|v| v.get("source"))
             .and_then(serde_json_index);
+        let basisu = texture
+            .extension_value("KHR_texture_basisu")
+            .and_then(|v| v.get("source"))
+            .and_then(serde_json_index);
         let own = self
             .document
             .as_json()
             .textures
             .get(texture.index())
             .map(|t| t.source.value());
-        [webp, own].into_iter().flatten().find(|&i| self.decode(i))
+        [webp, basisu, own]
+            .into_iter()
+            .flatten()
+            .find(|&i| self.decode(i))
     }
 
     fn decode(&mut self, index: usize) -> bool {
@@ -629,10 +677,9 @@ fn material(m: &::gltf::Material, images: &mut Images) -> ModelMaterial {
             out = out.with_normal_texture(texture, normal.scale());
         }
     }
-    let strength = m.emissive_strength().unwrap_or(1.0);
-    let emissive = m.emissive_factor().map(|c| c * strength);
     let emissive_texture = m.emissive_texture().and_then(|info| images.texture(&info));
-    out.with_emissive(emissive, emissive_texture)
+    out.with_emissive(m.emissive_factor(), emissive_texture)
+        .with_emissive_strength(m.emissive_strength().unwrap_or(1.0))
 }
 
 fn skin(s: &::gltf::Skin, buffers: &[::gltf::buffer::Data]) -> ModelSkin {
@@ -645,56 +692,160 @@ fn skin(s: &::gltf::Skin, buffers: &[::gltf::buffer::Data]) -> ModelSkin {
     ModelSkin::new(joints, inverse)
 }
 
-fn animation(a: &::gltf::Animation, buffers: &[::gltf::buffer::Data]) -> Animation {
+/// Animation `a`'s node channels and the readable `KHR_animation_pointer`
+/// channels `(animation, sampler, index, target)` that belong to it.
+fn animation(
+    a: &::gltf::Animation,
+    buffers: &[::gltf::buffer::Data],
+    pointers: &[(usize, usize, usize, Target)],
+) -> Animation {
     use ::gltf::animation::Property;
-    let channels = a
+    let mut channels: Vec<AnimationChannel> = a
         .channels()
         .filter_map(|channel| {
-            let sampler = channel.sampler();
-            let times: Vec<f32> = accessor::read::<1>(&sampler.input(), buffers)?
-                .into_iter()
-                .map(|[t]| t)
-                .collect();
-            let output = sampler.output();
-            let (target, values): (Target, Vec<Vec4>) = match channel.target().property() {
-                Property::Translation => (
-                    Target::Translation,
-                    accessor::read::<3>(&output, buffers)?
-                        .into_iter()
-                        .map(|v| Vec3::from(v).extend(0.0))
-                        .collect(),
-                ),
-                Property::Rotation => (
-                    Target::Rotation,
-                    accessor::read::<4>(&output, buffers)?
-                        .into_iter()
-                        .map(Vec4::from)
-                        .collect(),
-                ),
-                Property::Scale => (
-                    Target::Scale,
-                    accessor::read::<3>(&output, buffers)?
-                        .into_iter()
-                        .map(|v| Vec3::from(v).extend(0.0))
-                        .collect(),
-                ),
-                Property::MorphTargetWeights => return None,
+            let target = match channel.target().property() {
+                Property::Translation => Target::Translation,
+                Property::Rotation => Target::Rotation,
+                Property::Scale => Target::Scale,
+                Property::MorphTargetWeights => Target::Weights,
             };
-            let interpolation = match sampler.interpolation() {
-                ::gltf::animation::Interpolation::Step => Interpolation::Step,
-                ::gltf::animation::Interpolation::Linear => Interpolation::Linear,
-                ::gltf::animation::Interpolation::CubicSpline => Interpolation::CubicSpline,
-            };
-            Some(AnimationChannel::new(
+            keyframes(
+                &channel.sampler(),
+                buffers,
                 channel.target().node().index(),
                 target,
-                interpolation,
-                times,
-                values,
-            ))
+            )
         })
         .collect();
+    for &(_, sampler, index, target) in pointers.iter().filter(|p| p.0 == a.index()) {
+        if let Some(c) = a
+            .samplers()
+            .nth(sampler)
+            .and_then(|s| keyframes(&s, buffers, index, target))
+        {
+            channels.push(c);
+        }
+    }
     Animation::new(a.name().unwrap_or(""), channels)
+}
+
+/// A sampler's keyframes moving `target` of node, material or light `index`.
+fn keyframes(
+    sampler: &::gltf::animation::Sampler,
+    buffers: &[::gltf::buffer::Data],
+    index: usize,
+    target: Target,
+) -> Option<AnimationChannel> {
+    let times: Vec<f32> = accessor::read::<1>(&sampler.input(), buffers)?
+        .into_iter()
+        .map(|[t]| t)
+        .collect();
+    let output = sampler.output();
+    let values: Vec<f32> = match output.dimensions() {
+        ::gltf::accessor::Dimensions::Scalar => accessor::read::<1>(&output, buffers)?.concat(),
+        ::gltf::accessor::Dimensions::Vec2 => accessor::read::<2>(&output, buffers)?.concat(),
+        ::gltf::accessor::Dimensions::Vec3 => accessor::read::<3>(&output, buffers)?.concat(),
+        ::gltf::accessor::Dimensions::Vec4 => accessor::read::<4>(&output, buffers)?.concat(),
+        _ => return None,
+    };
+    let interpolation = match sampler.interpolation() {
+        ::gltf::animation::Interpolation::Step => Interpolation::Step,
+        ::gltf::animation::Interpolation::Linear => Interpolation::Linear,
+        ::gltf::animation::Interpolation::CubicSpline => Interpolation::CubicSpline,
+    };
+    let per_key = if interpolation == Interpolation::CubicSpline {
+        3
+    } else {
+        1
+    };
+    // Morph weights pack one value per target into each keyframe.
+    let width = (values.len() / (times.len() * per_key).max(1)).max(1);
+    Some(AnimationChannel::flat(
+        index,
+        target,
+        interpolation,
+        times,
+        values,
+        width,
+    ))
+}
+
+/// The lights `KHR_lights_punctual` defines.
+fn lights(document: &::gltf::Document) -> Vec<ModelLight> {
+    let Some(list) = document
+        .extension_value("KHR_lights_punctual")
+        .and_then(|v| v.get("lights"))
+        .and_then(::gltf::json::Value::as_array)
+    else {
+        return Vec::new();
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let number = |v: &::gltf::json::Value| v.as_f64().map(|x| x as f32);
+    list.iter()
+        .map(|l| {
+            let kind = match l["type"].as_str() {
+                Some("directional") => LightKind::Directional,
+                Some("spot") => LightKind::Spot {
+                    inner: number(&l["spot"]["innerConeAngle"]).unwrap_or(0.0),
+                    outer: number(&l["spot"]["outerConeAngle"])
+                        .unwrap_or(std::f32::consts::FRAC_PI_4),
+                },
+                _ => LightKind::Point,
+            };
+            let color = l["color"]
+                .as_array()
+                .filter(|c| c.len() == 3)
+                .map_or([1.0; 3], |c| {
+                    [0, 1, 2].map(|i| number(&c[i]).unwrap_or(1.0))
+                });
+            ModelLight::new(l["name"].as_str().unwrap_or(""), kind)
+                .with_color(color, number(&l["intensity"]).unwrap_or(1.0))
+                .with_range(number(&l["range"]))
+        })
+        .collect()
+}
+
+/// `(node, light)` for each node that places a light.
+fn light_nodes(document: &::gltf::Document) -> Vec<(usize, usize)> {
+    document
+        .nodes()
+        .filter_map(|n| {
+            let light = n
+                .extension_value("KHR_lights_punctual")?
+                .get("light")
+                .and_then(serde_json_index)?;
+            Some((n.index(), light))
+        })
+        .collect()
+}
+
+/// The cameras nodes place, in node order.
+fn cameras(document: &::gltf::Document) -> Vec<ModelCamera> {
+    document
+        .nodes()
+        .filter_map(|n| {
+            let camera = n.camera()?;
+            let projection = match camera.projection() {
+                ::gltf::camera::Projection::Perspective(p) => Projection::Perspective {
+                    yfov: p.yfov(),
+                    aspect: p.aspect_ratio(),
+                    znear: p.znear(),
+                    zfar: p.zfar(),
+                },
+                ::gltf::camera::Projection::Orthographic(o) => Projection::Orthographic {
+                    xmag: o.xmag(),
+                    ymag: o.ymag(),
+                    znear: o.znear(),
+                    zfar: o.zfar(),
+                },
+            };
+            Some(ModelCamera::new(
+                camera.name().unwrap_or(""),
+                projection,
+                n.index(),
+            ))
+        })
+        .collect()
 }
 
 #[cfg(test)]
