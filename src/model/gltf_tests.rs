@@ -80,9 +80,9 @@ fn quantized_coloured_textured_instanced_parts_read() {
     assert_eq!(texture.wrap(), [Wrap::ClampToEdge, Wrap::Repeat]);
     let image = &model.images()[texture.image()];
     assert_eq!((image.width(), image.height()), (2, 1));
-    assert!(model
-        .unsupported()
-        .contains(&"animated materials and lights".to_string()));
+    // Its emissive pointer animation is read.
+    assert!(model.unsupported().is_empty(), "{:?}", model.unsupported());
+    assert_eq!(model.animations()[0].channels().len(), 1);
 }
 
 #[test]

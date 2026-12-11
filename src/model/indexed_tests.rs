@@ -37,3 +37,16 @@ fn file_normals_are_normalised_and_zero_ones_replaced() {
     assert_eq!(v[2].normal, [0.0, 1.0, 0.0]);
     assert_eq!(v[2].uv, [0.5, 0.5]);
 }
+
+#[test]
+fn lines_become_thin_tubes_with_a_value_at_each_end() {
+    let segments = [[0, 1], [1, 2], [2, 9]];
+    let mesh = lines("l", &QUAD, &segments);
+    // The segment to a missing vertex is dropped.
+    assert_eq!(mesh.vertex_count() as usize, 2 * LINE_VERTICES);
+    let colours = spread_lines(&[0, 1, 2, 3], &segments);
+    assert_eq!(colours.len(), 2 * LINE_VERTICES);
+    assert_eq!(&colours[..6], &[0, 1, 1, 0, 1, 0]);
+    let near = |v: &Vertex| Vec3::from(v.pos).distance(Vec3::ZERO) < 0.01;
+    assert!(mesh.vertices().iter().take(LINE_VERTICES).any(near));
+}
