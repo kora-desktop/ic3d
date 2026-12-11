@@ -88,3 +88,32 @@ fn an_alpha_mask_cuts_the_surface_away() {
     assert_ne!(pixel(&opaque, 256, 128, 128)[3], 0);
     assert_eq!(pixel(&cut, 256, 128, 128)[3], 0);
 }
+
+#[test]
+fn a_file_camera_sees_what_is_in_front_of_it() {
+    let model = Model::load(&fixture("extensions.gltf")).unwrap();
+    let options = RasterOptions {
+        width: 32,
+        height: 32,
+        ..RasterOptions::default()
+    };
+    // The camera at z = 5 looks at the triangle and line on z = 0.
+    let rgba = render_camera(&model, 0, &options, None).unwrap();
+    let drawn = rgba.chunks_exact(4).filter(|p| p[3] > 0).count();
+    assert!(drawn > 10, "{drawn}");
+    assert!(render_camera(&model, 1, &options, None).is_none());
+    // By the end the colour, the morph and the line's visibility moved.
+    let later = render_camera(&model, 0, &options, Some((0, 1.0))).unwrap();
+    assert_ne!(later, rgba);
+}
+
+#[test]
+fn neutral_tone_mapping_rolls_off_bright_colours() {
+    let dim = neutral(Vec3::splat(0.5));
+    assert!((dim.x - 0.46).abs() < 1e-5, "{dim}");
+    let bright = neutral(Vec3::new(20.0, 10.0, 1.0));
+    assert!(
+        bright.max_element() < 1.0 && bright.max_element() > 0.9,
+        "{bright}"
+    );
+}
