@@ -1,0 +1,226 @@
+{
+ "asset": {
+  "version": "2.0"
+ },
+ "extensionsUsed": [
+  "KHR_mesh_quantization",
+  "KHR_texture_transform",
+  "EXT_mesh_gpu_instancing",
+  "KHR_node_visibility",
+  "KHR_animation_pointer",
+  "KHR_materials_emissive_strength"
+ ],
+ "extensionsRequired": [
+  "KHR_mesh_quantization",
+  "KHR_texture_transform"
+ ],
+ "buffers": [
+  {
+   "uri": "data:application/octet-stream;base64,AAAAAAAAAAD/fwAAAAAAAAAA/38AAAAA/wAA/wD/AP8AAP//AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACgQAAAAAAAAAAAAAAAAAAAgD8AAAAAAACAPw==",
+   "byteLength": 100
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 24,
+   "byteStride": 8
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 24,
+   "byteLength": 12
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 36,
+   "byteLength": 24
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 60,
+   "byteLength": 24
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 84,
+   "byteLength": 16
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5122,
+   "normalized": true,
+   "count": 3,
+   "type": "VEC3",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    32767,
+    32767,
+    0
+   ]
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5121,
+   "normalized": true,
+   "count": 3,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 2,
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 3,
+   "componentType": 5126,
+   "count": 2,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 4,
+   "byteOffset": 0,
+   "componentType": 5126,
+   "count": 2,
+   "type": "SCALAR",
+   "min": [
+    0
+   ],
+   "max": [
+    1
+   ]
+  },
+  {
+   "bufferView": 4,
+   "byteOffset": 8,
+   "componentType": 5126,
+   "count": 2,
+   "type": "SCALAR"
+  }
+ ],
+ "images": [
+  {
+   "uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwHwQBEPgD/U6VwW8AAAAASUVORK5CYII="
+  }
+ ],
+ "samplers": [
+  {
+   "wrapS": 33071
+  }
+ ],
+ "textures": [
+  {
+   "source": 0,
+   "sampler": 0
+  }
+ ],
+ "materials": [
+  {
+   "name": "glow",
+   "pbrMetallicRoughness": {
+    "baseColorTexture": {
+     "index": 0,
+     "extensions": {
+      "KHR_texture_transform": {
+       "offset": [
+        0.5,
+        0
+       ]
+      }
+     }
+    }
+   },
+   "alphaMode": "MASK",
+   "alphaCutoff": 0.3,
+   "emissiveFactor": [
+    0.1,
+    0.2,
+    0.3
+   ],
+   "extensions": {
+    "KHR_materials_emissive_strength": {
+     "emissiveStrength": 2
+    }
+   }
+  }
+ ],
+ "meshes": [
+  {
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "COLOR_0": 1,
+      "TEXCOORD_0": 2
+     },
+     "material": 0
+    }
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "mesh": 0,
+   "extensions": {
+    "EXT_mesh_gpu_instancing": {
+     "attributes": {
+      "TRANSLATION": 3
+     }
+    }
+   }
+  },
+  {
+   "mesh": 0,
+   "translation": [
+    0,
+    0,
+    50
+   ],
+   "extensions": {
+    "KHR_node_visibility": {
+     "visible": false
+    }
+   }
+  }
+ ],
+ "scenes": [
+  {
+   "nodes": [
+    0,
+    1
+   ]
+  }
+ ],
+ "scene": 0,
+ "animations": [
+  {
+   "channels": [
+    {
+     "sampler": 0,
+     "target": {
+      "path": "pointer",
+      "extensions": {
+       "KHR_animation_pointer": {
+        "pointer": "/materials/0/emissiveFactor"
+       }
+      }
+     }
+    }
+   ],
+   "samplers": [
+    {
+     "input": 4,
+     "output": 5
+    }
+   ]
+  }
+ ]
+}

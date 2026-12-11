@@ -49,3 +49,42 @@ fn a_model_behind_the_eye_draws_nothing() {
     let rgba = render(&model, &camera, &options);
     assert!(rgba.chunks_exact(4).all(|p| p == [0, 0, 0, 0]));
 }
+
+#[test]
+fn textures_and_vertex_colours_are_drawn() {
+    // The quad's corners are red, green, blue and white, and so is its
+    // texture: the bottom-left of the picture is near red times blue.
+    let model = Model::load(&fixture("textured.obj")).unwrap();
+    let camera = OrbitCamera::new()
+        .framing(model.bounds().center(), model.bounds().radius())
+        .looking(crate::camera::ViewDirection::Front);
+    let rgba = render(&model, &camera, &RasterOptions::default());
+    let top_right = pixel(&rgba, 256, 150, 106);
+    let bottom_left = pixel(&rgba, 256, 106, 150);
+    assert_ne!(top_right, bottom_left);
+    assert_eq!(top_right[3], 255);
+}
+
+#[test]
+fn an_alpha_mask_cuts_the_surface_away() {
+    let mut model = Model::load(&fixture("cube.obj")).unwrap();
+    let opaque = thumbnail(&model, &RasterOptions::default());
+    let materials: Vec<ModelMaterial> = model
+        .materials()
+        .iter()
+        .map(|m| {
+            ModelMaterial::new(m.name(), [1.0, 1.0, 1.0, 0.1])
+                .with_alpha_mode(super::super::AlphaMode::Mask(0.5))
+        })
+        .collect();
+    model = Model::new(
+        model.format(),
+        model.parts().to_vec(),
+        Vec::new(),
+        materials,
+        Vec::new(),
+    );
+    let cut = thumbnail(&model, &RasterOptions::default());
+    assert_ne!(pixel(&opaque, 256, 128, 128)[3], 0);
+    assert_eq!(pixel(&cut, 256, 128, 128)[3], 0);
+}

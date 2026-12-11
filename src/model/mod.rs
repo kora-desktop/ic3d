@@ -3,28 +3,40 @@
 //! A [`Model`] is a list of [`ModelPart`]s, each a [`Mesh`] in its node's own
 //! space with a material, and the node tree that places them. glTF animations
 //! move the nodes; [`Model::part_transforms`] gives every part's matrix at a
-//! moment of one. Textures are not drawn: a material's colour is its base
-//! colour times the average of its base colour texture.
+//! moment of one. Materials carry their textures, vertex colours, emissive
+//! light and alpha; [`raster`] draws them all. A drawer that shows one colour
+//! per part uses [`ModelMaterial::base_color`], which folds in the texture's
+//! average.
 
+mod accessor;
 mod animation;
+mod base64;
 mod bounds;
 mod error;
 mod format;
 mod gltf;
 mod indexed;
 mod obj;
+mod picture;
 mod ply;
 pub mod raster;
+mod skin;
 mod stl;
+mod texture;
 
 pub use animation::{Animation, AnimationChannel, Interpolation, Target};
 pub use bounds::Aabb;
 pub use error::LoadError;
 pub use format::Format;
+pub use picture::{ModelImage, Wrap};
+pub use skin::{ModelSkin, PartMorph, PartSkin};
+pub use texture::{AlphaMode, ModelTexture};
 
 use crate::mesh::Mesh;
+use crate::pipeline::gpu_types::Vertex;
 use glam::{Mat4, Quat, Vec3};
 use std::path::Path;
+use std::sync::Arc;
 
 /// A surface's colour and how it shines.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +45,14 @@ pub struct ModelMaterial {
     base_color: [f32; 4],
     metallic: f32,
     roughness: f32,
+    base_color_factor: [f32; 4],
+    base_color_texture: Option<ModelTexture>,
+    emissive: [f32; 3],
+    emissive_texture: Option<ModelTexture>,
+    normal_texture: Option<(ModelTexture, f32)>,
+    alpha_mode: AlphaMode,
+    double_sided: bool,
+    unlit: bool,
 }
 
 impl ModelMaterial {
@@ -44,7 +64,120 @@ impl ModelMaterial {
             base_color,
             metallic: 0.0,
             roughness: 0.6,
+            base_color_factor: base_color,
+            base_color_texture: None,
+            emissive: [0.0; 3],
+            emissive_texture: None,
+            normal_texture: None,
+            alpha_mode: AlphaMode::Opaque,
+            double_sided: false,
+            unlit: false,
         }
+    }
+
+    /// Multiply the base colour by `texture`, whose mean colour is `average`
+    /// (linear RGBA), for drawers that show one colour.
+    #[must_use]
+    pub fn with_base_color_texture(mut self, texture: ModelTexture, average: [f32; 4]) -> Self {
+        for (c, a) in self.base_color.iter_mut().zip(average) {
+            *c *= a;
+        }
+        self.base_color_texture = Some(texture);
+        self
+    }
+
+    /// Show `rgba` (linear) where one colour stands for the whole surface,
+    /// such as the average of its vertex colours, without changing what
+    /// [`raster`] multiplies.
+    #[must_use]
+    pub fn with_flat_color(mut self, rgba: [f32; 4]) -> Self {
+        self.base_color = rgba;
+        self
+    }
+
+    /// Light the surface gives off (linear RGB, may pass 1), times `texture`.
+    #[must_use]
+    pub fn with_emissive(mut self, emissive: [f32; 3], texture: Option<ModelTexture>) -> Self {
+        self.emissive = emissive;
+        self.emissive_texture = texture;
+        self
+    }
+
+    /// Bend the lighting by a tangent-space normal map, its X and Y
+    /// multiplied by `scale`.
+    #[must_use]
+    pub fn with_normal_texture(mut self, texture: ModelTexture, scale: f32) -> Self {
+        self.normal_texture = Some((texture, scale));
+        self
+    }
+
+    /// The normal map and its scale.
+    #[must_use]
+    pub fn normal_texture(&self) -> Option<(ModelTexture, f32)> {
+        self.normal_texture
+    }
+
+    /// How alpha is used.
+    #[must_use]
+    pub fn with_alpha_mode(mut self, mode: AlphaMode) -> Self {
+        self.alpha_mode = mode;
+        self
+    }
+
+    /// Whether the back of the surface shows.
+    #[must_use]
+    pub fn with_double_sided(mut self, double_sided: bool) -> Self {
+        self.double_sided = double_sided;
+        self
+    }
+
+    /// Whether the colour is shown as it is, without lighting.
+    #[must_use]
+    pub fn with_unlit(mut self, unlit: bool) -> Self {
+        self.unlit = unlit;
+        self
+    }
+
+    /// The base colour before any texture, linear RGBA.
+    #[must_use]
+    pub fn base_color_factor(&self) -> [f32; 4] {
+        self.base_color_factor
+    }
+
+    /// The base colour texture.
+    #[must_use]
+    pub fn base_color_texture(&self) -> Option<ModelTexture> {
+        self.base_color_texture
+    }
+
+    /// Emitted light, linear RGB.
+    #[must_use]
+    pub fn emissive(&self) -> [f32; 3] {
+        self.emissive
+    }
+
+    /// The emissive texture.
+    #[must_use]
+    pub fn emissive_texture(&self) -> Option<ModelTexture> {
+        self.emissive_texture
+    }
+
+    /// How alpha is used.
+    #[must_use]
+    pub fn alpha_mode(&self) -> AlphaMode {
+        self.alpha_mode
+    }
+
+    /// Whether the back of the surface shows.
+    #[must_use]
+    pub fn double_sided(&self) -> bool {
+        self.double_sided
+    }
+
+    /// Whether lighting is skipped.
+    #[must_use]
+    pub fn unlit(&self) -> bool {
+        self.unlit
     }
 
     /// Set how metallic (0 to 1) and how rough (0 to 1) the surface is.
@@ -61,7 +194,7 @@ impl ModelMaterial {
         &self.name
     }
 
-    /// Linear RGBA.
+    /// Linear RGBA: the base colour times its texture's average.
     #[must_use]
     pub fn base_color(&self) -> [f32; 4] {
         self.base_color
@@ -136,6 +269,12 @@ pub struct ModelPart {
     material: Option<usize>,
     node: Option<usize>,
     source_vertices: usize,
+    colors: Option<Arc<[[f32; 4]]>>,
+    texcoords: Vec<Arc<[[f32; 2]]>>,
+    skin: Option<PartSkin>,
+    skin_index: Option<usize>,
+    morph: Option<PartMorph>,
+    instance: Mat4,
 }
 
 impl ModelPart {
@@ -154,7 +293,87 @@ impl ModelPart {
             material,
             node,
             source_vertices,
+            colors: None,
+            texcoords: Vec::new(),
+            skin: None,
+            skin_index: None,
+            morph: None,
+            instance: Mat4::IDENTITY,
         }
+    }
+
+    /// The same part drawn at `instance` within its node: one of the
+    /// copies a file asks for with GPU instancing.
+    #[must_use]
+    pub fn with_instance(mut self, instance: Mat4) -> Self {
+        self.instance = instance;
+        self
+    }
+
+    /// The same part with each drawn vertex's linear RGBA colour.
+    #[must_use]
+    pub fn with_colors(mut self, colors: Vec<[f32; 4]>) -> Self {
+        self.colors = (colors.len() == self.mesh.vertex_count() as usize).then(|| colors.into());
+        self
+    }
+
+    /// The same part with UV sets 0, 1, ..., one UV per drawn vertex each.
+    #[must_use]
+    pub fn with_texcoords(mut self, sets: Vec<Arc<[[f32; 2]]>>) -> Self {
+        let n = self.mesh.vertex_count() as usize;
+        self.texcoords = sets.into_iter().take_while(|s| s.len() == n).collect();
+        self
+    }
+
+    /// The same part bent by its joints' weights.
+    #[must_use]
+    pub fn with_skin(mut self, skin: PartSkin) -> Self {
+        self.skin = Some(skin);
+        self
+    }
+
+    /// The same part bent by skin `index` of [`Model::skins`].
+    #[must_use]
+    pub fn with_skin_index(mut self, index: usize) -> Self {
+        self.skin_index = Some(index);
+        self
+    }
+
+    /// The same part with morph targets.
+    #[must_use]
+    pub fn with_morph(mut self, morph: PartMorph) -> Self {
+        self.morph = Some(morph);
+        self
+    }
+
+    pub(crate) fn placed(mut self, material: Option<usize>, node: Option<usize>) -> Self {
+        self.material = material;
+        self.node = node;
+        self
+    }
+
+    /// Each drawn vertex's colour, when the file gives them.
+    #[must_use]
+    pub fn colors(&self) -> Option<&[[f32; 4]]> {
+        self.colors.as_deref()
+    }
+
+    /// UV set `set`, one per drawn vertex.
+    #[must_use]
+    pub fn texcoords(&self, set: usize) -> Option<&[[f32; 2]]> {
+        self.texcoords.get(set).map(|s| &s[..])
+    }
+
+    /// The joint weights, when the part has a skin.
+    #[must_use]
+    pub fn skin(&self) -> Option<&PartSkin> {
+        self.skin.as_ref()
+    }
+
+    /// The morph targets.
+    #[must_use]
+    pub fn morph(&self) -> Option<&PartMorph> {
+        self.morph.as_ref()
     }
 
     /// The triangles, in the node's space.
@@ -206,6 +425,9 @@ pub struct Model {
     materials: Vec<ModelMaterial>,
     animations: Vec<Animation>,
     bounds: Aabb,
+    unsupported: Vec<String>,
+    images: Vec<ModelImage>,
+    skins: Vec<ModelSkin>,
 }
 
 impl Model {
@@ -225,6 +447,9 @@ impl Model {
             materials,
             animations,
             bounds: Aabb::empty(),
+            unsupported: Vec::new(),
+            images: Vec::new(),
+            skins: Vec::new(),
         };
         model.bounds = model.measure(&model.part_transforms(None));
         model
@@ -324,6 +549,119 @@ impl Model {
         &self.animations
     }
 
+    /// What the file uses that is not drawn, in a few words each, such as
+    /// "morph targets". Empty when everything in it is shown.
+    #[must_use]
+    pub fn unsupported(&self) -> Vec<String> {
+        self.unsupported.clone()
+    }
+
+    /// The same model with the images its materials' textures point at.
+    #[must_use]
+    pub fn with_images(mut self, images: Vec<ModelImage>) -> Self {
+        self.images = images;
+        self
+    }
+
+    /// The same model with the skins its parts point at, measured again
+    /// with them bending the parts.
+    #[must_use]
+    pub fn with_skins(mut self, skins: Vec<ModelSkin>) -> Self {
+        self.skins = skins;
+        self.bounds = self.measure(&self.part_transforms(None));
+        self
+    }
+
+    /// The images textures read.
+    #[must_use]
+    pub fn images(&self) -> &[ModelImage] {
+        &self.images
+    }
+
+    /// The skins.
+    #[must_use]
+    pub fn skins(&self) -> &[ModelSkin] {
+        &self.skins
+    }
+
+    /// Part `index` bent by its skin and morph targets, at rest or `pose`
+    /// seconds into an animation, in the model's space (draw it without the
+    /// part's transform). `None` when the part does not bend.
+    #[must_use]
+    pub fn posed_mesh(&self, index: usize, pose: Option<(usize, f32)>) -> Option<Mesh> {
+        let part = self.parts.get(index)?;
+        let skin = part
+            .skin
+            .as_ref()
+            .zip(part.skin_index.and_then(|i| self.skins.get(i)));
+        let morph = part
+            .morph
+            .as_ref()
+            .filter(|m| m.weights().iter().any(|&w| w != 0.0));
+        if skin.is_none() && morph.is_none() {
+            return None;
+        }
+        let world = self.node_worlds(pose);
+        let place = part
+            .node
+            .and_then(|n| world.get(n).copied())
+            .unwrap_or(Mat4::IDENTITY)
+            * part.instance;
+        let joints: Vec<Mat4> = skin.map_or_else(Vec::new, |(_, s)| {
+            s.joints()
+                .iter()
+                .enumerate()
+                .map(|(i, &node)| {
+                    world.get(node).copied().unwrap_or(Mat4::IDENTITY) * s.inverse_bind(i)
+                })
+                .collect()
+        });
+        let vertices = part
+            .mesh
+            .vertices()
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let pos = morph.map_or(v.pos, |m| m.apply(i, v.pos, m.weights()));
+                let matrix = match skin.and_then(|(p, _)| p.influence(i)) {
+                    Some((js, ws)) => {
+                        let total: f32 = ws.iter().sum();
+                        let mut m = Mat4::ZERO;
+                        for (j, w) in js.iter().zip(ws) {
+                            m += joints
+                                .get(usize::from(*j))
+                                .copied()
+                                .unwrap_or(Mat4::IDENTITY)
+                                * w;
+                        }
+                        if total > 1e-6 {
+                            m * (1.0 / total)
+                        } else {
+                            place
+                        }
+                    }
+                    None => place,
+                };
+                let normal = matrix
+                    .transform_vector3(Vec3::from(v.normal))
+                    .normalize_or_zero();
+                Vertex {
+                    pos: matrix.transform_point3(Vec3::from(pos)).to_array(),
+                    normal: normal.to_array(),
+                    uv: v.uv,
+                }
+            })
+            .collect();
+        Some(Mesh::custom(vertices, part.mesh.label()))
+    }
+
+    /// The same model, noting what the file uses that is not drawn.
+    #[must_use]
+    pub fn with_unsupported(mut self, unsupported: Vec<String>) -> Self {
+        self.unsupported = unsupported;
+        self
+    }
+
     /// The box around the model at rest.
     #[must_use]
     pub fn bounds(&self) -> Aabb {
@@ -360,6 +698,20 @@ impl Model {
     /// into animation `index`.
     #[must_use]
     pub fn part_transforms(&self, pose: Option<(usize, f32)>) -> Vec<Mat4> {
+        let world = self.node_worlds(pose);
+        self.parts
+            .iter()
+            .map(|p| {
+                p.node
+                    .and_then(|n| world.get(n).copied())
+                    .unwrap_or(Mat4::IDENTITY)
+                    * p.instance
+            })
+            .collect()
+    }
+
+    /// Every node's matrix in the model's space.
+    fn node_worlds(&self, pose: Option<(usize, f32)>) -> Vec<Mat4> {
         let mut locals: Vec<(Vec3, Quat, Vec3)> = self
             .nodes
             .iter()
@@ -372,13 +724,9 @@ impl Model {
         for i in 0..self.nodes.len() {
             self.world_of(i, &locals, &mut world, 0);
         }
-        self.parts
-            .iter()
-            .map(|p| {
-                p.node
-                    .and_then(|n| world.get(n).copied().flatten())
-                    .unwrap_or(Mat4::IDENTITY)
-            })
+        world
+            .into_iter()
+            .map(|m| m.unwrap_or(Mat4::IDENTITY))
             .collect()
     }
 
@@ -410,8 +758,15 @@ impl Model {
     #[must_use]
     pub fn measure(&self, transforms: &[Mat4]) -> Aabb {
         let mut bounds = Aabb::empty();
-        for (part, m) in self.parts.iter().zip(transforms) {
+        for (index, (part, m)) in self.parts.iter().zip(transforms).enumerate() {
             let mut local = Aabb::empty();
+            if let Some(posed) = self.posed_mesh(index, None) {
+                for v in posed.vertices() {
+                    local.include(Vec3::from(v.pos));
+                }
+                bounds.union(&local);
+                continue;
+            }
             for v in part.mesh.vertices() {
                 local.include(Vec3::from(v.pos));
             }

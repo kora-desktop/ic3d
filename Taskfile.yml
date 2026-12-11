@@ -49,6 +49,13 @@ tasks:
     cmds:
       - cargo test --lib --features model -- --show-output
 
+  conformance:
+    desc: Read every public sample model and report the matrix (downloads about 1 GB once)
+    cmds:
+      - cargo build --release --example model_conformance --features model
+      - python3 scripts/conformance.py fetch
+      - python3 scripts/conformance.py run target/release/examples/model_conformance
+
   test:gpu:
     desc: Run GPU integration tests only (requires Vulkan)
     cmds:

@@ -1,5 +1,7 @@
-//! Stanford PLY, ASCII or binary: the `vertex` and `face` elements.
+//! Stanford PLY, ASCII or binary: the `vertex` and `face` elements, with
+//! vertex colours. A file of points alone shows each as a small solid.
 
+use super::picture::srgb_to_linear;
 use super::{indexed, Format, LoadError, Model, ModelMaterial, ModelPart};
 use ply_rs_bw::parser::Parser;
 use ply_rs_bw::ply::{DefaultElement, Property};
@@ -16,8 +18,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Model, LoadError> {
     let scalar = |v: &DefaultElement, key: &str| v.get(key).and_then(Property::to_f32_lossy);
     let mut positions = Vec::with_capacity(vertices.len());
     let mut normals = Vec::with_capacity(vertices.len());
-    let mut color = [0.0_f64; 3];
-    let mut colored = 0_usize;
+    let mut colors = Vec::with_capacity(vertices.len());
     for v in vertices {
         positions.push([
             scalar(v, "x").unwrap_or(0.0),
@@ -27,15 +28,11 @@ pub(super) fn read(bytes: &[u8]) -> Result<Model, LoadError> {
         if let (Some(x), Some(y), Some(z)) = (scalar(v, "nx"), scalar(v, "ny"), scalar(v, "nz")) {
             normals.push([x, y, z]);
         }
-        if let (Some(r), Some(g), Some(b)) = (
-            channel(v.get("red")),
-            channel(v.get("green")),
-            channel(v.get("blue")),
-        ) {
-            color[0] += f64::from(r);
-            color[1] += f64::from(g);
-            color[2] += f64::from(b);
-            colored += 1;
+        let get = |a: &str, b: &str| channel(v.get(a).or_else(|| v.get(b)));
+        if let (Some(r), Some(g), Some(b)) = (get("red", "r"), get("green", "g"), get("blue", "b"))
+        {
+            let a = get("alpha", "a").unwrap_or(1.0);
+            colors.push([srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), a]);
         }
     }
     let mut indices = Vec::new();
@@ -50,22 +47,47 @@ pub(super) fn read(bytes: &[u8]) -> Result<Model, LoadError> {
             indices.extend_from_slice(&[list[0], list[i], list[i + 1]]);
         }
     }
+    let colored = colors.len() == positions.len();
     if indices.is_empty() {
-        return Err(LoadError::Empty);
+        let listed = indexed::sequence(positions.len());
+        let mut part = ModelPart::new(
+            indexed::points("ply", &positions, &listed),
+            None,
+            None,
+            positions.len(),
+        );
+        if colored {
+            part = part.with_colors(indexed::spread_points(&colors, &listed, &positions));
+        }
+        return Ok(Model::new(
+            Format::Ply,
+            vec![part],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ));
     }
     let normals = (normals.len() == positions.len()).then_some(normals.as_slice());
     let mesh = indexed::mesh("ply", &positions, normals, None, &indices);
-    // Vertex colours are not drawn one by one; their average colours the model.
-    let (materials, material) = if colored > 0 {
+    // A drawer of one colour per part shows the vertex colours' average.
+    let (materials, material) = if colored {
+        let mut sum = [0.0_f64; 4];
+        for c in &colors {
+            for (s, v) in sum.iter_mut().zip(c) {
+                *s += f64::from(*v);
+            }
+        }
         #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-        let avg = color.map(|c| (c / colored as f64) as f32);
-        let to_linear = |c: f32| c.powf(2.2);
-        let base = [to_linear(avg[0]), to_linear(avg[1]), to_linear(avg[2]), 1.0];
-        (vec![ModelMaterial::new("vertex colours", base)], Some(0))
+        let avg = sum.map(|s| (s / colors.len() as f64) as f32);
+        let material = ModelMaterial::new("vertex colours", [1.0; 4]).with_flat_color(avg);
+        (vec![material], Some(0))
     } else {
         (Vec::new(), None)
     };
-    let part = ModelPart::new(mesh, material, None, positions.len());
+    let mut part = ModelPart::new(mesh, material, None, positions.len());
+    if colored {
+        part = part.with_colors(indexed::flatten(&colors, &indices, positions.len()));
+    }
     Ok(Model::new(
         Format::Ply,
         vec![part],
