@@ -5,8 +5,12 @@
 //! counts, what the file uses that is not drawn, and how close its colours are
 //! to the reference picture. `sheet <out.png> <picture>[=<reference>]...` lays
 //! the pictures out in numbered pages for a person to look over.
+//! `compare <model> <out prefix>` draws the same still on the CPU and on the
+//! GPU (headless Vulkan, no window) into `<prefix>-cpu.png` and
+//! `<prefix>-gpu.png` and prints how far apart they are.
 
-use ic3d::model::{raster, Model};
+use ic3d::model::{raster, GpuRaster, Model};
+use ic3d::wgpu;
 use image::{imageops, Rgba, RgbaImage};
 use std::path::Path;
 use std::time::Instant;
@@ -22,9 +26,11 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("render") if args.len() >= 3 => render(&args[1], &args[2], args.get(3)),
         Some("sheet") if args.len() >= 2 => sheet(&args[1], &args[2..]),
+        Some("compare") if args.len() >= 3 => compare(&args[1], &args[2]),
         _ => {
             eprintln!(
-                "usage: render <model> <out.png> [<reference>] | sheet <out.png> <pictures>..."
+                "usage: render <model> <out.png> [<reference>] | sheet <out.png> <pictures>... \
+                 | compare <model> <out prefix>"
             );
             std::process::exit(2);
         }
@@ -79,6 +85,83 @@ fn render(model: &str, out: &str, reference: Option<&String>) {
         }
     }
     println!("{}", json(&fields));
+}
+
+fn compare(model: &str, prefix: &str) {
+    let model = match Model::load(Path::new(model)) {
+        Ok(m) => m,
+        Err(e) => {
+            println!("{}", json(&[("error", quote(&e.to_string()))]));
+            return;
+        }
+    };
+    let options = raster::RasterOptions {
+        width: SIZE,
+        height: SIZE,
+        background: BACKDROP,
+        ..raster::RasterOptions::default()
+    };
+    let start = Instant::now();
+    let cpu = raster::thumbnail(&model, &options);
+    let cpu_ms = start.elapsed().as_millis();
+    let (device, queue) = gpu();
+    let mut renderer = GpuRaster::new(&device, &options, 4);
+    let start = Instant::now();
+    let ours = renderer.thumbnail(&device, &queue, &model);
+    let gpu_ms = start.elapsed().as_millis();
+    let save = |rgba: Vec<u8>, name: &str| {
+        RgbaImage::from_raw(SIZE, SIZE, rgba)
+            .expect("the still's size")
+            .save(format!("{prefix}-{name}.png"))
+            .expect("write the picture");
+    };
+    let (mean, changed) = difference(&cpu, &ours);
+    save(cpu, "cpu");
+    save(ours, "gpu");
+    println!(
+        "{}",
+        json(&[
+            ("mean", format!("{mean:.2}")),
+            ("changed", format!("{changed:.4}")),
+            ("cpu_ms", cpu_ms.to_string()),
+            ("gpu_ms", gpu_ms.to_string()),
+        ])
+    );
+}
+
+/// The mean difference per channel (0 to 255) and the share of pixels
+/// whose largest channel differs by more than 24.
+#[allow(clippy::cast_precision_loss)]
+fn difference(a: &[u8], b: &[u8]) -> (f32, f32) {
+    let mut sum = 0_u64;
+    let mut changed = 0_u32;
+    for (p, q) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+        let d: Vec<u8> = (0..3).map(|c| p[c].abs_diff(q[c])).collect();
+        sum += d.iter().map(|&x| u64::from(x)).sum::<u64>();
+        changed += u32::from(d.iter().any(|&x| x > 24));
+    }
+    let pixels = (a.len() / 4).max(1) as f32;
+    (sum as f32 / pixels / 3.0, changed as f32 / pixels)
+}
+
+/// A headless Vulkan device on the fastest adapter.
+fn gpu() -> (wgpu::Device, wgpu::Queue) {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+        apply_limit_buckets: false,
+    }))
+    .expect("a Vulkan adapter");
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("model_conformance"),
+        ..Default::default()
+    }))
+    .expect("a Vulkan device")
 }
 
 /// How alike the two pictures' colours are, 0 to 1: the overlap of their

@@ -161,12 +161,18 @@ fn double_sided_draws_back_faces() {
 fn validate(fragment: &str) {
     let (device, _) = gpu_helper::gpu();
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let _ = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("validated shader"),
         source: wgpu::ShaderSource::Wgsl(compose_shader(fragment).into()),
     });
+    let info = pollster::block_on(module.get_compilation_info());
+    let messages: Vec<String> = info
+        .messages
+        .iter()
+        .map(|m| format!("{:?}: {} at {:?}", m.message_type, m.message, m.location))
+        .collect();
     if let Some(e) = pollster::block_on(scope.pop()) {
-        panic!("{e}");
+        panic!("{e}\n{}", messages.join("\n"));
     }
 }
 
@@ -176,13 +182,7 @@ fn the_shaders_validate_with_pbr_lighting() {
     validate(
         "@fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    let view = normalize(scene.camera_position - in.world_pos);
-    let s = material_surface(in, normalize(in.world_normal), view);
-    var color = material_environment_light(s, scene.ambient);
-    for (var i = 0u; i < scene.light_count; i++) {
-        color += material_light(s, normalize(-lights[i].direction), lights[i].color);
-    }
-    return vec4(color, material_alpha(s));
+    return material_shade(in);
 }",
     );
 }

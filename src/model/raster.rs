@@ -110,7 +110,7 @@ struct View {
 
 /// The head light's brightness: a white surface square to it shows about
 /// 0.6 from it alone.
-const HEAD_LIGHT: f32 = 1.9;
+pub(crate) const HEAD_LIGHT: f32 = 1.9;
 
 fn draw(
     model: &Model,
@@ -273,13 +273,15 @@ impl Surface<'_> {
 
     /// Texture `slot`'s colour in linear RGB, white without one.
     fn linear(&self, slot: TextureSlot, uv: &[Vec2; 2]) -> Vec4 {
-        self.sample(slot, uv).map_or(Vec4::ONE, |t| {
-            Vec4::new(
-                srgb_to_linear(t[0]),
-                srgb_to_linear(t[1]),
-                srgb_to_linear(t[2]),
-                t[3],
-            )
+        let Some(t) = self.material.texture(slot) else {
+            return Vec4::ONE;
+        };
+        let set = t.texcoord();
+        if !self.sets.get(set).copied().unwrap_or(false) {
+            return Vec4::ONE;
+        }
+        self.images.get(t.image()).map_or(Vec4::ONE, |image| {
+            Vec4::from(image.sample_linear(t.map(uv[set].to_array()), t.wrap()))
         })
     }
 }

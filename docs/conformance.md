@@ -51,3 +51,8 @@ To change the set, edit `conformance/sources.json`. Then run `python3 scripts/co
 - The environment is analytic. Its blur by roughness and the split-sum term (Karis's fit) are approximations of a prefiltered map.
 - Transmission shows what is behind the surface without bending it, tinted by the base colour and the volume's attenuation; rough glass adds some of the room's light. Dispersion does not split colours.
 - Sheen and iridescence use fitted curves; anisotropy bends the reflection along its direction.
+
+## GPU against CPU
+
+`python3 scripts/conformance.py gpu target/release/examples/model_conformance` draws every sample's still with the CPU rasteriser and with `GpuRaster` on the GPU (headless Vulkan, one model at a time), and ranks them by mean difference per channel in `gpu.md`, with sheets of GPU (left) and CPU pictures. CI has no GPU for 236 models; `tests/gpu_model_tests.rs` checks the fixture models on lavapipe. Remaining differences: edges and texture filtering (the GPU uses mipmaps), vertex colours (decoded with a 2.2 power), and a second UV set (`MultiUVTest`).
+
