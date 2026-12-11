@@ -1,5 +1,7 @@
 //! Main render pipeline — renders instanced 3D geometry with shadow mapping.
 
+use crate::math::frustum::box_outside_view;
+use crate::mesh::chunk::GpuChunk;
 use crate::mesh::MeshBuffer;
 use crate::pipeline::buffer::{BufferPool, DynBuffer};
 use crate::pipeline::gpu_types::{GpuLight, InstanceData, SceneUniforms, Vertex, MAX_LIGHTS};
@@ -8,6 +10,7 @@ use crate::pipeline::shadow::{DrawCall, ShadowPass};
 use crate::pipeline::utils::compose_overlay_shader;
 use crate::scene::builder::SceneData;
 use bytemuck::Zeroable;
+use glam::Mat4;
 use iced::wgpu;
 use wgpu::util::DeviceExt;
 
@@ -409,7 +412,9 @@ impl RenderPipeline3D {
     /// Build a [`DrawCall`] from an uploaded mesh and instance range.
     ///
     /// Automatically uses the pipeline's internal instance buffer, so consumers
-    /// don't need to track it. Use with [`render()`](Self::render).
+    /// don't need to track it. Use with [`render()`](Self::render). It draws
+    /// the mesh's first chunk only; a mesh of more than
+    /// [`MeshBuffer::CHUNK_TRIANGLES`] triangles needs [`draw_all()`](Self::draw_all).
     ///
     /// ```rust,ignore
     /// let cube = Mesh::cube(1.0).upload(device);
@@ -424,12 +429,50 @@ impl RenderPipeline3D {
         mesh: &'a MeshBuffer,
         instance_range: std::ops::Range<u32>,
     ) -> DrawCall<'a> {
-        DrawCall {
-            vertex_buffer: mesh.buffer(),
-            instance_buffer: self.instance_buffer.raw(),
-            vertex_count: mesh.vertex_count(),
+        chunk_draw(
+            &mesh.chunks()[0],
+            self.instance_buffer.raw(),
             instance_range,
-        }
+        )
+    }
+
+    /// A [`DrawCall`] for each chunk of an uploaded mesh, with one instance range.
+    #[must_use]
+    pub fn draw_all<'a>(
+        &'a self,
+        mesh: &'a MeshBuffer,
+        instance_range: std::ops::Range<u32>,
+    ) -> Vec<DrawCall<'a>> {
+        mesh.chunks()
+            .iter()
+            .map(|c| chunk_draw(c, self.instance_buffer.raw(), instance_range.clone()))
+            .collect()
+    }
+
+    /// Like [`draw_all()`](Self::draw_all), leaving out the chunks no
+    /// instance in `models` (the instances' model matrices) puts in view of
+    /// `view_projection`. A mesh of one chunk is always drawn.
+    #[must_use]
+    pub fn draw_visible<'a>(
+        &'a self,
+        mesh: &'a MeshBuffer,
+        instance_range: std::ops::Range<u32>,
+        view_projection: Mat4,
+        models: &[Mat4],
+    ) -> Vec<DrawCall<'a>> {
+        let chunks = mesh.chunks();
+        let single = chunks.len() == 1;
+        chunks
+            .iter()
+            .filter(|c| {
+                let (min, max) = c.bounds();
+                single
+                    || models
+                        .iter()
+                        .any(|m| !box_outside_view(view_projection * *m, min, max))
+            })
+            .map(|c| chunk_draw(c, self.instance_buffer.raw(), instance_range.clone()))
+            .collect()
     }
 
     /// Add a post-processing pass to the chain.
@@ -548,8 +591,29 @@ impl RenderPipeline3D {
         draws: &[DrawCall<'_>],
         custom_bind_group: Option<&wgpu::BindGroup>,
     ) {
+        self.render_with_casters(
+            encoder,
+            target,
+            clip_bounds,
+            draws,
+            draws,
+            custom_bind_group,
+        );
+    }
+
+    /// [`render()`](Self::render) with the shadow map drawn from `casters`
+    /// rather than `draws`: geometry out of view still casts shadows into it.
+    pub fn render_with_casters(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        clip_bounds: (u32, u32, u32, u32), // x, y, w, h
+        casters: &[DrawCall<'_>],
+        draws: &[DrawCall<'_>],
+        custom_bind_group: Option<&wgpu::BindGroup>,
+    ) {
         // Pass 1: Shadow map
-        self.shadow.render(encoder, draws);
+        self.shadow.render(encoder, casters);
 
         let has_post = !self.post_process_passes.is_empty();
 
@@ -604,9 +668,7 @@ impl RenderPipeline3D {
             }
 
             for draw in draws {
-                pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
-                pass.set_vertex_buffer(1, draw.instance_buffer.slice(..));
-                pass.draw(0..draw.vertex_count, draw.instance_range.clone());
+                draw.record(&mut pass);
             }
         }
 
@@ -655,12 +717,11 @@ impl RenderPipeline3D {
         mesh: &'a MeshBuffer,
         instance_range: std::ops::Range<u32>,
     ) -> DrawCall<'a> {
-        DrawCall {
-            vertex_buffer: mesh.buffer(),
-            instance_buffer: self.overlay_instance_buffer.raw(),
-            vertex_count: mesh.vertex_count(),
+        chunk_draw(
+            &mesh.chunks()[0],
+            self.overlay_instance_buffer.raw(),
             instance_range,
-        }
+        )
     }
 
     /// Render overlays on top of the already-rendered scene.
@@ -723,9 +784,7 @@ impl RenderPipeline3D {
         }
 
         for draw in draws {
-            pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
-            pass.set_vertex_buffer(1, draw.instance_buffer.slice(..));
-            pass.draw(0..draw.vertex_count, draw.instance_range.clone());
+            draw.record(&mut pass);
         }
     }
 
@@ -784,6 +843,7 @@ impl RenderPipeline3D {
             .iter()
             .map(|vb| DrawCall {
                 vertex_buffer: vb,
+                index_buffer: None,
                 instance_buffer: &dummy_instance_buf,
                 vertex_count: 3, // minimum triangle
                 instance_range: 0..1,
@@ -839,9 +899,7 @@ impl RenderPipeline3D {
             }
 
             for draw in &draws {
-                pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
-                pass.set_vertex_buffer(1, draw.instance_buffer.slice(..));
-                pass.draw(0..draw.vertex_count, draw.instance_range.clone());
+                draw.record(&mut pass);
             }
         }
 
@@ -895,4 +953,18 @@ fn create_msaa_textures(
     let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
     (color_view, depth_view)
+}
+
+fn chunk_draw<'a>(
+    chunk: &'a GpuChunk,
+    instance_buffer: &'a wgpu::Buffer,
+    instance_range: std::ops::Range<u32>,
+) -> DrawCall<'a> {
+    DrawCall {
+        vertex_buffer: chunk.vertices(),
+        index_buffer: chunk.indices(),
+        instance_buffer,
+        vertex_count: chunk.count(),
+        instance_range,
+    }
 }
