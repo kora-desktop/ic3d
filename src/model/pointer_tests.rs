@@ -30,7 +30,7 @@ fn unknown_or_broken_pointers_are_not() {
     assert_eq!(parse("/nodes/x/rotation"), None);
     assert_eq!(parse("/cameras/0/perspective/yfov"), None);
     assert_eq!(
-        parse("/materials/0/extensions/KHR_materials_sheen/sheenRoughnessFactor"),
+        parse("/materials/0/extensions/KHR_materials_volume/thicknessTexture/extensions/KHR_texture_transform/offset"),
         None
     );
 }

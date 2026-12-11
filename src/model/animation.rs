@@ -23,6 +23,33 @@ pub enum TextureSlot {
     Emissive,
     /// The normal map.
     Normal,
+    /// Metallic in blue and roughness in green.
+    MetallicRoughness,
+    /// Ambient occlusion in red.
+    Occlusion,
+    /// Transmission strength in red.
+    Transmission,
+    /// Clearcoat strength in red.
+    Clearcoat,
+    /// Sheen colour in RGB.
+    SheenColor,
+}
+
+impl TextureSlot {
+    /// How many slots [`TextureSlot::extra`] numbers.
+    pub(crate) const EXTRA: usize = 5;
+
+    /// The index among the slots past base colour, emissive and normal.
+    pub(crate) fn extra(self) -> Option<usize> {
+        match self {
+            Self::BaseColor | Self::Emissive | Self::Normal => None,
+            Self::MetallicRoughness => Some(0),
+            Self::Occlusion => Some(1),
+            Self::Transmission => Some(2),
+            Self::Clearcoat => Some(3),
+            Self::SheenColor => Some(4),
+        }
+    }
 }
 
 /// A material value an animation can move.
@@ -40,6 +67,32 @@ pub enum MaterialProperty {
     EmissiveStrength,
     /// The alpha cutoff of a masked material.
     AlphaCutoff,
+    /// `KHR_materials_transmission` factor.
+    Transmission,
+    /// `KHR_materials_clearcoat` factor.
+    Clearcoat,
+    /// The clearcoat's roughness.
+    ClearcoatRoughness,
+    /// `KHR_materials_sheen` colour.
+    SheenColor,
+    /// The sheen's roughness.
+    SheenRoughness,
+    /// `KHR_materials_ior`.
+    Ior,
+    /// `KHR_materials_volume` thickness.
+    Thickness,
+    /// The volume's attenuation colour.
+    AttenuationColor,
+    /// The volume's attenuation distance.
+    AttenuationDistance,
+    /// `KHR_materials_iridescence` factor.
+    Iridescence,
+    /// `KHR_materials_specular` factor.
+    Specular,
+    /// `KHR_materials_specular` colour.
+    SpecularColor,
+    /// `KHR_materials_anisotropy` strength.
+    Anisotropy,
     /// A texture's UV offset.
     TextureOffset(TextureSlot),
     /// A texture's UV rotation, radians.

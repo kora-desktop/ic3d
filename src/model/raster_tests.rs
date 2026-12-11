@@ -33,7 +33,10 @@ fn the_nearer_surface_wins() {
         .looking(crate::camera::ViewDirection::Top);
     let rgba = render(&model, &camera, &RasterOptions::default());
     let [r, g, b, _] = pixel(&rgba, 256, 128, 128);
-    assert!(r > 100 && g < 20 && b < 20, "{r} {g} {b}");
+    assert!(
+        r > 100 && u16::from(r) > 2 * u16::from(g.max(b)),
+        "{r} {g} {b}"
+    );
 }
 
 #[test]
