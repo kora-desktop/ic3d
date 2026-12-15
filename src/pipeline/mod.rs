@@ -4,6 +4,7 @@ pub mod buffer;
 pub mod custom_uniforms;
 #[cfg(feature = "debug")]
 pub mod debug;
+mod frame_copy;
 pub mod gpu_types;
 pub mod lod;
 pub mod material;

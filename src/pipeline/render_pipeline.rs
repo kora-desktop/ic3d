@@ -5,6 +5,7 @@ use crate::mesh::chunk::GpuChunk;
 use crate::mesh::lod_level::pick;
 use crate::mesh::MeshBuffer;
 use crate::pipeline::buffer::{BufferPool, DynBuffer};
+use crate::pipeline::frame_copy::FrameCopy;
 use crate::pipeline::gpu_types::{
     GpuLight, InstanceData, SceneUniforms, Vertex, COLOR_LAYOUT, LOD_PARAMS_LAYOUT, MAX_LIGHTS,
     MORPH_LAYOUT,
@@ -100,6 +101,9 @@ pub struct RenderPipeline3D {
     post_process_passes: Vec<Box<dyn PostProcessPass + Send + Sync>>,
     pp_views: [Option<wgpu::TextureView>; 2],
     pp_size: (u32, u32),
+
+    // For a scene in part of its target
+    frame_copy: FrameCopy,
 
     // MSAA render targets
     msaa_color_view: wgpu::TextureView,
@@ -472,6 +476,7 @@ impl RenderPipeline3D {
             post_process_passes: Vec::new(),
             pp_views: [None, None],
             pp_size: (0, 0),
+            frame_copy: FrameCopy::new(device, output_format),
             msaa_color_view,
             msaa_depth_view,
             msaa_size: (1, 1),
@@ -689,6 +694,8 @@ impl RenderPipeline3D {
             self.msaa_size = target_size;
         }
 
+        self.frame_copy.prepare(device, target_size);
+
         // Upload uniforms
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
 
@@ -762,6 +769,9 @@ impl RenderPipeline3D {
     /// If post-processing passes are registered, the main pass resolves to an
     /// intermediate texture. Each pass reads the previous output and writes to
     /// the next, with the final pass writing to `target`.
+    ///
+    /// Only `clip_bounds` of `target` changes: the clear color fills those
+    /// bounds, not the rest of the window.
     pub fn render(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -793,6 +803,10 @@ impl RenderPipeline3D {
     ) {
         // Pass 1: Shadow map
         self.shadow.render(encoder, casters);
+
+        let window = target;
+        let frame = self.frame_copy.view(clip_bounds);
+        let target = frame.unwrap_or(window);
 
         let has_post = !self.post_process_passes.is_empty();
 
@@ -903,6 +917,10 @@ impl RenderPipeline3D {
                 pp.render(encoder, source, dest);
             }
         }
+
+        if frame.is_some() {
+            self.frame_copy.copy(encoder, window, clip_bounds);
+        }
     }
 
     /// Upload overlay instance data for this frame.
@@ -960,6 +978,10 @@ impl RenderPipeline3D {
             return;
         }
 
+        let window = target;
+        let frame = self.frame_copy.view(clip_bounds);
+        let target = frame.unwrap_or(window);
+
         let use_msaa = self.msaa_samples > 1;
         let (view, resolve): (&wgpu::TextureView, Option<&wgpu::TextureView>) = if use_msaa {
             (&self.msaa_color_view, Some(target))
@@ -1002,6 +1024,11 @@ impl RenderPipeline3D {
 
         for draw in draws {
             draw.record(&mut pass, &self.white_colors, &self.lod_params, None);
+        }
+        drop(pass);
+
+        if frame.is_some() {
+            self.frame_copy.copy(encoder, window, clip_bounds);
         }
     }
 
