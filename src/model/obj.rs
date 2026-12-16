@@ -5,6 +5,7 @@ use super::{
     indexed, AlphaMode, Format, LoadError, Model, ModelImage, ModelMaterial, ModelPart,
     ModelTexture,
 };
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -12,12 +13,17 @@ pub(super) fn read(bytes: &[u8], base: Option<&Path>) -> Result<Model, LoadError
     let mut reader = std::io::BufReader::new(bytes);
     // Triangles with one index for every attribute, points and lines left out.
     let options = tobj::GPU_LOAD_OPTIONS;
+    let missing = RefCell::new(Vec::new());
     let (models, materials) = tobj::load_obj_buf(&mut reader, &options, |name| {
         // A missing MTL leaves the model grey rather than failing it.
-        let Some(dir) = base else {
-            return Err(tobj::LoadError::OpenFileFailed);
+        let read = match base {
+            Some(dir) => tobj::load_mtl(dir.join(name)),
+            None => Err(tobj::LoadError::OpenFileFailed),
         };
-        tobj::load_mtl(dir.join(name))
+        if matches!(read, Err(tobj::LoadError::OpenFileFailed)) {
+            missing.borrow_mut().push(name.display().to_string());
+        }
+        read
     })
     .map_err(|e| LoadError::Parse(e.to_string()))?;
     let mut images: Vec<ModelImage> = Vec::new();
@@ -27,7 +33,13 @@ pub(super) fn read(bytes: &[u8], base: Option<&Path>) -> Result<Model, LoadError
         .into_iter()
         .map(|m| {
             let texture = m.diffuse_texture.as_deref().and_then(|name| {
-                let image = base.and_then(|dir| texture_file(dir, name));
+                // The options before the name (`-s 1 1 1 a.png`) are skipped.
+                let file = name.split_whitespace().last()?.replace('\\', "/");
+                let bytes = base.and_then(|dir| std::fs::read(dir.join(&file)).ok());
+                if bytes.is_none() {
+                    missing.borrow_mut().push(file);
+                }
+                let image = bytes.and_then(|b| ModelImage::decode(&b));
                 missing_texture |= image.is_none();
                 let image = image?;
                 images.push(image);
@@ -110,16 +122,9 @@ pub(super) fn read(bytes: &[u8], base: Option<&Path>) -> Result<Model, LoadError
     Ok(
         Model::new(Format::Obj, parts, Vec::new(), materials, Vec::new())
             .with_images(images)
-            .with_unsupported(unsupported),
+            .with_unsupported(unsupported)
+            .with_missing(missing.into_inner()),
     )
-}
-
-/// The picture an MTL names, beside the model; the MTL's options before the
-/// name (`-s 1 1 1 file.png`) are skipped.
-fn texture_file(dir: &Path, name: &str) -> Option<ModelImage> {
-    let file = name.split_whitespace().last()?;
-    let bytes = std::fs::read(dir.join(file.replace('\\', "/"))).ok()?;
-    ModelImage::decode(&bytes)
 }
 
 #[cfg(test)]

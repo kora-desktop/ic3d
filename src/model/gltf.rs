@@ -152,6 +152,7 @@ pub(super) fn read(
     if images.failed {
         unsupported.push("some textures".into());
     }
+    let missing = std::mem::take(&mut images.missing);
     Ok(Model::new(format, parts, nodes, materials, animations)
         .with_images(
             images
@@ -164,7 +165,8 @@ pub(super) fn read(
         .with_lights(lights(&document), light_nodes(&document))
         .with_cameras(cameras(&document))
         .with_scenes(scene_names(&document), scene)
-        .with_unsupported(unsupported))
+        .with_unsupported(unsupported)
+        .with_missing(missing))
 }
 
 /// `(animation, sampler, pointer)` of a `KHR_animation_pointer` channel.
@@ -523,6 +525,8 @@ struct Images<'a> {
     decoded: Vec<Option<ModelImage>>,
     tried: Vec<bool>,
     failed: bool,
+    /// The files named that could not be read.
+    missing: Vec<String>,
 }
 
 impl<'a> Images<'a> {
@@ -539,6 +543,7 @@ impl<'a> Images<'a> {
             decoded: vec![None; n],
             tried: vec![false; n],
             failed: false,
+            missing: Vec::new(),
         }
     }
 
@@ -631,7 +636,7 @@ impl<'a> Images<'a> {
         self.decoded[index].is_some()
     }
 
-    fn bytes(&self, image: &::gltf::image::Image) -> Option<Vec<u8>> {
+    fn bytes(&mut self, image: &::gltf::image::Image) -> Option<Vec<u8>> {
         match image.source() {
             ::gltf::image::Source::View { view, .. } => {
                 let buffer = self.buffers.get(view.buffer().index())?;
@@ -643,8 +648,12 @@ impl<'a> Images<'a> {
                     let (_, payload) = data.split_once(";base64,")?;
                     return super::base64::decode(payload);
                 }
-                let path = percent_decode(uri);
-                std::fs::read(self.base?.join(path)).ok()
+                let name = percent_decode(uri);
+                let bytes = self.base.and_then(|d| std::fs::read(d.join(&name)).ok());
+                if bytes.is_none() {
+                    self.missing.push(name);
+                }
+                bytes
             }
         }
     }
@@ -659,7 +668,7 @@ fn serde_json_index(v: &::gltf::json::Value) -> Option<usize> {
     v.as_u64().and_then(|i| usize::try_from(i).ok())
 }
 
-fn percent_decode(uri: &str) -> String {
+pub(super) fn percent_decode(uri: &str) -> String {
     let bytes = uri.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

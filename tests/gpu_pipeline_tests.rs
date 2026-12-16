@@ -267,3 +267,115 @@ fn chunks_out_of_view_are_skipped() {
         1
     );
 }
+
+/// A 64 by 64 target filled with red, drawn over by a scene with a cube and
+/// an overlay cube in `bounds`, as rows of RGBA.
+fn over_red(bounds: (u32, u32, u32, u32)) -> Vec<[u8; 4]> {
+    const SIZE: u32 = 64;
+    let (device, queue) = gpu_helper::gpu();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut pipeline = RenderPipeline3D::new(&device, format, &default_shader(), ci_config());
+    pipeline.set_clear_color(wgpu::Color::BLUE);
+    let instance = Transform::default().to_instance([0.0, 1.0, 0.0, 1.0]);
+    let scene = Scene::new(&OrthographicCamera::new()).build();
+    pipeline.prepare_scene(&device, &queue, (SIZE, SIZE), &scene, &[instance]);
+    pipeline.prepare_overlay(&device, &queue, &[instance]);
+    let cube = Mesh::cube(1.0).upload(&device);
+
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("test window"),
+        size: wgpu::Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("the rest of the window"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::RED),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    }));
+    pipeline.render(
+        &mut encoder,
+        &view,
+        bounds,
+        &[pipeline.draw(&cube, 0..1)],
+        None,
+    );
+    pipeline.render_overlay(
+        &mut encoder,
+        &view,
+        bounds,
+        &[pipeline.draw_overlay(&cube, 0..1)],
+        None,
+    );
+
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("test readback"),
+        size: u64::from(SIZE * SIZE * 4),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(SIZE * 4),
+                rows_per_image: None,
+            },
+        },
+        target.size(),
+    );
+    queue.submit([encoder.finish()]);
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let bytes = buffer.slice(..).get_mapped_range().unwrap().to_vec();
+    bytes
+        .chunks_exact(4)
+        .map(|p| [p[0], p[1], p[2], p[3]])
+        .collect()
+}
+
+#[test]
+fn a_scene_in_part_of_a_window_leaves_the_rest() {
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    let (x, y, w, h) = (16, 8, 32, 40);
+    let pixels = over_red((x, y, w, h));
+    for (i, &pixel) in pixels.iter().enumerate() {
+        let (px, py) = (i as u32 % 64, i as u32 / 64);
+        let inside = (x..x + w).contains(&px) && (y..y + h).contains(&py);
+        assert_eq!(pixel != RED, inside, "{pixel:?} at {px}, {py}");
+    }
+    let at = |x: usize, y: usize| pixels[y * 64 + x];
+    assert_eq!(at(16, 8), BLUE, "the clear color fills the bounds");
+    assert_ne!(at(32, 28), BLUE, "the cube is in the middle of them");
+}
+
+#[test]
+fn a_scene_over_a_whole_window_fills_it() {
+    let pixels = over_red((0, 0, 64, 64));
+    assert_eq!(pixels[0], [0, 0, 255, 255]);
+    assert_ne!(pixels[32 * 64 + 32], [0, 0, 255, 255]);
+}

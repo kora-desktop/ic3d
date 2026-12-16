@@ -36,7 +36,7 @@ pub(super) fn load(
             continue;
         }
         let data = Data::from_source_and_blob(buffer.source(), base, &mut blob)
-            .map_err(|e| LoadError::Parse(e.to_string()))?;
+            .map_err(|e| unread(&buffer, e))?;
         if data.len() < buffer.length() {
             return Err(LoadError::Parse(format!(
                 "buffer {} is shorter than it says",
@@ -58,6 +58,23 @@ pub(super) fn load(
         ::gltf::Document::from_json_without_validation(root),
         buffers,
     ))
+}
+
+/// Why a buffer's bytes are not there: the file it names is missing, could not
+/// be read, or the document is wrong.
+fn unread(buffer: &::gltf::Buffer, error: ::gltf::Error) -> LoadError {
+    let ::gltf::buffer::Source::Uri(uri) = buffer.source() else {
+        return LoadError::Parse(error.to_string());
+    };
+    match error {
+        ::gltf::Error::Io(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            LoadError::Io(format!("{}: {e}", super::gltf::percent_decode(uri)))
+        }
+        ::gltf::Error::Io(_) | ::gltf::Error::ExternalReferenceInSliceImport => {
+            LoadError::Missing(super::gltf::percent_decode(uri))
+        }
+        e => LoadError::Parse(e.to_string()),
+    }
 }
 
 fn broken(what: &str) -> LoadError {

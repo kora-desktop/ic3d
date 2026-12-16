@@ -523,6 +523,7 @@ pub struct Model {
     animations: Vec<Animation>,
     bounds: Aabb,
     unsupported: Vec<String>,
+    missing: Vec<String>,
     images: Vec<ModelImage>,
     skins: Vec<ModelSkin>,
     lights: Vec<ModelLight>,
@@ -550,6 +551,7 @@ impl Model {
             animations,
             bounds: Aabb::empty(),
             unsupported: Vec::new(),
+            missing: Vec::new(),
             images: Vec::new(),
             skins: Vec::new(),
             lights: Vec::new(),
@@ -598,7 +600,15 @@ impl Model {
         Self::from_bytes_with(bytes, format, base, None, &mut |_| {})
     }
 
-    fn from_bytes_with(
+    /// [`Self::from_bytes`] of scene `scene` of a glTF file (`None` for its
+    /// default), calling `progress` with the share done (0 to 1) as it reads.
+    /// For a model whose bytes are not at a path that says its format, or not
+    /// in the folder of the files it names.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::from_bytes`].
+    pub fn from_bytes_with(
         bytes: &[u8],
         format: Format,
         base: Option<&Path>,
@@ -662,6 +672,13 @@ impl Model {
     #[must_use]
     pub fn unsupported(&self) -> Vec<String> {
         self.unsupported.clone()
+    }
+
+    /// The files the model names that could not be read beside it, such as a
+    /// texture or an OBJ's `.mtl`; what they dress is drawn plain.
+    #[must_use]
+    pub fn missing(&self) -> &[String] {
+        &self.missing
     }
 
     /// The same model with the images its materials' textures point at.
@@ -762,6 +779,11 @@ impl Model {
             })
             .collect();
         Some(Mesh::custom(vertices, part.mesh.label()))
+    }
+
+    pub(crate) fn with_missing(mut self, missing: Vec<String>) -> Self {
+        self.missing = missing;
+        self
     }
 
     /// The same model, noting what the file uses that is not drawn.
