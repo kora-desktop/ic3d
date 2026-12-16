@@ -1,5 +1,6 @@
 use super::super::tests::fixture;
 use super::super::*;
+use std::path::Path;
 
 #[test]
 fn gltf_and_glb_read_the_same_scene() {
@@ -30,7 +31,26 @@ fn gltf_and_glb_read_the_same_scene() {
 #[test]
 fn a_gltf_naming_an_outside_buffer_needs_its_folder() {
     let json = r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"mesh.bin","byteLength":4}]}"#;
-    assert!(Model::from_bytes(json.as_bytes(), Format::Gltf, None).is_err());
+    let missing = LoadError::Missing("mesh.bin".into());
+    for base in [None, Some(Path::new("/nonexistent"))] {
+        let error = Model::from_bytes(json.as_bytes(), Format::Gltf, base).unwrap_err();
+        assert_eq!(error, missing);
+    }
+    assert_eq!(
+        missing.to_string(),
+        "it needs mesh.bin, which is not beside it"
+    );
+}
+
+#[test]
+fn a_gltf_says_which_textures_are_not_beside_it() {
+    let json = r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA","byteLength":36}],
+      "bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+      "images":[{"uri":"my%20skin.png"}],"textures":[{"source":0}],"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
+      "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],"nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}]}"#;
+    let model = Model::from_bytes(json.as_bytes(), Format::Gltf, None).unwrap();
+    assert_eq!(model.missing(), ["my skin.png"]);
+    assert_eq!(model.stats().triangles, 1);
 }
 
 #[test]
